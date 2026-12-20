@@ -11,17 +11,17 @@
       "name": "抖多",
       "bundleIdentifier": "me.rrmm.douduo",
       "type": "1",
-      "version": "3.1.2",
-      "versionDate": "2026-12-20T09:19:42+00:00",
-      "versionDescription": "DouDuo 3.1.2（融合官方 v3.1.0 + 自编译优化版）\n\n修复\n- 私信与续火花「list 未登录抖音」：修复原生 DYCookieJar 旧票据压盖 WebKit 新登录、过期/空墓碑 Cookie 覆盖与 sessionid_ss 不对齐；原生 IM 拉取新增三级自愈（强刷 WebKit → 只读回退 WebView XHR），服务端明确失效时精确报码并熔断盲目重试\n- 自动续火花体验：勾选新好友后 1 秒防抖自动补发；后台发信页新增 React Fiber ID + 唯一标题 DOM 兜底\n- 保留 v3.1.1 聊天输入框连接/重试修复、官方 v3.1.0 全部特性（TikTok 概念版、胶囊靠左等）与核心性能优化",
+      "version": "3.1.3",
+      "versionDate": "2026-12-20T10:02:41+00:00",
+      "versionDescription": "DouDuo 3.1.3（融合官方 v3.1.0 + 自编译优化版）\n\n修复\n- 私信与续火花「list 未登录抖音」：修复原生 DYCookieJar 旧票据压盖 WebKit 新登录、过期/空墓碑 Cookie 覆盖与 sessionid_ss 不对齐；原生 IM 拉取新增三级自愈（强刷 WebKit → 只读回退 WebView XHR），服务端明确失效时精确报码并熔断盲目重试\n- 自动续火花体验：勾选新好友后 1 秒防抖自动补发；后台发信页新增 React Fiber ID + 唯一标题 DOM 兜底\n- 保留 v3.1.1 聊天输入框连接/重试修复、官方 v3.1.0 全部特性（TikTok 概念版、胶囊靠左等）与核心性能优化",
       "subtitle": "原生 SwiftUI 第三方抖音客户端（自编译优化版）",
       "localizedDescription": "抖多个人自编译优化版（未签名 IPA），原生 SwiftUI，适配折叠屏、iPad 与普通 iPhone。",
       "lock": "0",
-      "downloadURL": "https://github.com/hualunlaile/DouDuo/releases/download/v3.1.2/DouDuo-3.1.2-build162-unsigned.ipa",
+      "downloadURL": "https://github.com/hualunlaile/DouDuo/releases/download/v3.1.3/DouDuo-3.1.3-build163-unsigned.ipa",
       "isLanZouCloud": "0",
       "iconURL": "https://raw.githubusercontent.com/hualunlaile/DouDuo/main/docs/brand/app-icon.png",
       "tintColor": "FE2C55",
-      "size": "24534789"
+      "size": "24537579"
     }
   ]
 }
