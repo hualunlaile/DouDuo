@@ -137,5 +137,46 @@ check(
     "INV-STREAK-6: DYChatWebSender 支持 React Fiber ID + 唯一精确标题 DOM 点击兜底（防重名串发）",
 )
 
+# INV-PERSIST / INV-CHAT-KICK v3.1.3 回归断言 (T1..T7)
+app_login_src = (ROOT / "DYAppLogin.swift").read_text(encoding="utf-8")
+extras_src = (ROOT / "DouyinExtras.swift").read_text(encoding="utf-8")
+cache_limit_src = (ROOT / "DYCacheLimit.swift").read_text(encoding="utf-8")
+switch_src = (ROOT / "DYNativeSwitchScreen.swift").read_text(encoding="utf-8")
+
+save_idx = app_login_src.index("savePendingLoginSnapshot(from: self.web)")
+done_idx = app_login_src.index("savingTrust = false; busy = false; loggedIn = true")
+check(
+    save_idx < done_idx and "pendingAccountID" in accounts_src and "hasSavedSessionSnapshot" in accounts_src,
+    "T1: confirmLogin 先 await savePendingLoginSnapshot(from: self.web) 再 loggedIn=true/dismiss，防杀进程丢会话",
+)
+check(
+    "normalizedForPersistence(" in accounts_src and "upgradeSessionCookiesInWebKit(" in accounts_src and "sessionCookieFallbackTTL" in accounts_src,
+    "T2: Session Cookie (expiresDate==nil) 持久化补齐 30 天过期时间并就地升级 WebKit Cookie",
+)
+check(
+    "AES.GCM.seal" in accounts_src and "AES.GCM.open" in accounts_src and "fallbackSet(" in accounts_src and "fallbackGet(" in accounts_src,
+    "T3: Keychain 失败/侧载重签名异常时具备沙盒 AES-GCM 加密文件兜底且退出/移除同步清理",
+)
+check(
+    "func waitUntilBootstrapped(" in guard_src and "waitUntilBootstrapped()" in extras_src and "inPostLoginGraceWindow" in cache_limit_src,
+    "T4: 冷启动认证恢复栅栏阻塞 DYMineScreen 误弹登录，且登录后 15s 宽限期跳过后台 WebKit removeData",
+)
+check(
+    "case .markRead, .conversationSetting, .deleteMessage: false" in switch_src
+    and "let guardHeaders = DYNativeTicket.hasTicket ? Self.officialGuardHeaders : [:]" in im_src
+    and "action == .delete, DYNativeSwitch.conversationSetting.on" in msg_src,
+    "T5: 网页登录态关闭自造 imapi 写操作（markRead/setting/delete）且 sendViaPage 严禁剥离 bd-ticket-guard 签名头",
+)
+check(
+    '("browser_platform", "MacIntel")' in im_src and '("screen_width", "1440")' in im_src and 'userInterfaceIdiom == .pad ? "MacIntel" : "iPhone"' not in im_src,
+    "T6: DYNativeIM.envelope 设备指纹与 Mac Safari UA 对齐，消除 Mac UA + iPhone 跨端冲突",
+)
+check(
+    'return Promise.reject(new TypeError(\'Blocked logout request\'))' in guard_src
+    and 'new Response(\'{"message":"success"}\'' not in guard_src
+    and 'sso\\.douyin\\.com' in guard_src,
+    "T7: DYLogoutBlock 拦截 logout 时拒绝请求（绝不伪造 200 success），并覆盖 sso.douyin.com 与 /passport/general/logout",
+)
+
 print(f"checks failed={fail}")
 sys.exit(1 if fail else 0)

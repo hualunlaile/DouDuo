@@ -2744,10 +2744,14 @@ struct DYMineScreen: View {
             #else
             let selfFixture = false
             #endif
-            if !selfFixture, !autoLoginShown, !(await DYLoginState.hasSession()) {
-                autoLoginShown = true
-                DYLiveModel.log("DDAPPLOGIN auto-show (no sessionid)")
-                showLogin = true
+            if !selfFixture, !autoLoginShown {
+                // 等待冷启动认证恢复栅栏完成（已有 cookie 时 <5ms 放行），避免快照尚未回写前误判未登录
+                await DYSessionWatch.shared.waitUntilBootstrapped()
+                if !(await DYLoginState.hasSession()) {
+                    autoLoginShown = true
+                    DYLiveModel.log("DDAPPLOGIN auto-show (no sessionid)")
+                    showLogin = true
+                }
             }
             await loadSelf()
             // cookie 还在但会话已失效（抖音侧退出 / 过期）：资料接口说未登录，也弹

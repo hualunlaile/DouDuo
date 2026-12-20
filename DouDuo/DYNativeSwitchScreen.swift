@@ -28,13 +28,13 @@ enum DYNativeSwitch: String, CaseIterable, Identifiable {
     /// 全部验证过，默认全开；设置页不再露出开关页
     var defaultOn: Bool { true }
 
-    /// 读、置顶、已读、删消息一律按开处理（旧版本在开关页手动关过的也不再生效，存值留着不读）。
-    /// 发文字例外，固定走网页聊天输入框：原生发送（imapi message/send，即便经网页 SDK 签名）
-    /// 会被风控随机回 {"decision":"KICK"}，随后整份登录作废（私信、我的页一起掉），之前成功多次也不代表安全。
-    /// 转发保持原生好友列表，但真正发送交给后台网页分享框（见 DYForwardWebModel.send）。
+    /// 读接口与横幅默认开；所有自造 imapi 写操作（发文字、已读上报、置顶/免打扰、删消息）全部关闭并收敛回官方网页 IM SDK：
+    /// 实证网页登录会话走自造 imapi 写接口（尤其进聊天即触发的 markRead）极易触发风控 {"decision":"KICK"} 直接吊销整份登录。
+    /// 转发保持原生好友列表，真正发送交给后台网页分享框（见 DYForwardWebModel.send）。
     var on: Bool {
         switch self {
         case .imText: false
+        case .markRead, .conversationSetting, .deleteMessage: false
         default: true
         }
     }

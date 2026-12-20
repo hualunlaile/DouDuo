@@ -98,10 +98,13 @@ enum DYCacheLimit {
         }.value
     }
 
-    /// 进后台时顺手收一次：网页缓存每次都清（下次用到再下，很小），总量超限再按规则回收
+    /// 进后台时顺手收一次：网页缓存每次都清（下次用到再下，很小），总量超限再按规则回收；
+    /// 刚完成登录 15 秒宽限期内跳过 removeData，避免与 WebKit 网络进程把新 Cookie 落盘冲突
     @MainActor
     static func trimOnBackground() async {
-        await clearWebCaches()
+        if !DYAccountStore.shared.inPostLoginGraceWindow {
+            await clearWebCaches()
+        }
         await Task.detached(priority: .utility) { DYStreamStore.shared.trim() }.value
         await enforce()
     }

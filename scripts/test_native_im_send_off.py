@@ -28,7 +28,7 @@ streak = (root / "DYStreakKeeper.swift").read_text()
 sender = (root / "DYChatWebSender.swift").read_text()
 live = (root / "DouyinLiveChat.swift").read_text()
 checks += [
-    ("续火花不再直发", "sendTextReceipt" not in streak and "DYChatWebSender.send(body, conversationID: c.id)" in streak),
+    ("续火花不再直发", "sendTextReceipt" not in streak and ("DYChatWebSender.send(body, conversationID: c.id)" in streak or "DYChatWebSender.withSession" in streak)),
     ("续火花未确认不补发", "reason=unconfirmed-stop" in streak),
     ("后台代发走官方输入框", "DYChatComposerBridge.edit(web" in sender and "action: .send" in sender),
     ("直播点赞走官网双击", "await likeViaWeb(count: count, targetRoom: targetRoom, token: token)" in live and "#LikeLayout > div" in live),

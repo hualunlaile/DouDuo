@@ -378,19 +378,19 @@ final class DYNativeIM {
     private func envelope(_ cmd: Cmd, _ payload: Data, identity: (token: String, deviceID: String)? = nil) -> Data {
         seq += 1
         let ua = DouyinWeb.userAgent
-        let screen = UIScreen.main.bounds.size
         var meta: [(String, String)] = []
         if let identity {
             meta.append(("identity_security_token", #"{"token":"\#(identity.token)"}"#))
             meta.append(("identity_security_device_id", identity.deviceID))
             meta.append(("identity_security_aid", ""))
         }
+        // 设备指纹与 Mac Safari UA 及 DYNative.safariParams 严格对齐（禁止 Mac UA 配 "iPhone" / 手机屏幕尺寸的跨端分裂画像）
         meta += [
             ("session_aid", "6383"), ("session_did", "0"), ("app_name", "douyin_pc"), ("priority_region", "cn"),
             ("user_agent", ua), ("cookie_enabled", "true"), ("browser_language", "zh-CN"),
-            ("browser_platform", UIDevice.current.userInterfaceIdiom == .pad ? "MacIntel" : "iPhone"), ("browser_name", "Mozilla"),
+            ("browser_platform", "MacIntel"), ("browser_name", "Mozilla"),
             ("browser_version", String(ua.dropFirst("Mozilla/".count))), ("browser_online", "true"),
-            ("screen_width", String(Int(screen.width))), ("screen_height", String(Int(screen.height))),
+            ("screen_width", "1440"), ("screen_height", "900"),
             ("referer", ""), ("timezone_name", "Asia/Shanghai"), ("deviceId", "0"), ("is-retry", "0"),
         ]
         var d = DYPB.field(1, UInt64(cmd.rawValue)) + DYPB.field(2, seq) + DYPB.field(3, "0.1.8") + DYPB.field(4, "")
@@ -569,16 +569,21 @@ final class DYNativeIM {
     }
 
     /// 发命令（经网页 SDK 签名）。返回解出的顶层字段；网络/页面失败原样抛出。
-    /// 发送消息要带身份令牌；删除会话等其它写命令 identity 传 nil。
+    /// 仅原生扫码登录会话（DYNativeTicket.hasTicket）才传 officialGuardHeaders；
+    /// 网页登录会话必须传空 extra，严禁剥离或覆写网页安全 SDK 自动注入的 bd-ticket-guard 签名头。
     private func sendViaPage(_ cmd: Cmd = .send, _ payload: Data, identity: (token: String, deviceID: String)?) async throws -> DYPB.Fields {
         // verifyFp / fp / msToken / a_bogus 由网页安全 SDK 自己补（抓包确认），这里不加，免得重复
         let url = Self.host + Self.paths[cmd]!
         let body = envelope(cmd, payload, identity: identity)
+        let guardHeaders = DYNativeTicket.hasTicket ? Self.officialGuardHeaders : [:]
         let t0 = Date()
-        let (http, data, names) = try await pageXHR(url, method: "POST", body: body, accept: "application/x-protobuf", extra: Self.officialGuardHeaders)
+        let (http, data, names) = try await pageXHR(url, method: "POST", body: body, accept: "application/x-protobuf", extra: guardHeaders)
         DYLiveModel.log("DDNATIVEIM cmd=\(cmd.rawValue) via=page http=\(http) bytes=\(data.count) ms=\(Int(Date().timeIntervalSince(t0) * 1000)) sdkHeaders=\(names.filter { $0.hasPrefix("bd-") || $0.hasPrefix("x-") }.joined(separator: ","))")
         if data.count <= 64 { DYLiveModel.log("DDNATIVEIM cmd=\(cmd.rawValue) resp hex=\(data.map { String(format: "%02x", $0) }.joined()) shape=\(DYPB.shape(data))") }
-        if http == 200, Self.isKickDecision(data) { throw DYIMError.sessionKicked }
+        if http == 200, Self.isKickDecision(data) {
+            DYAccountStore.diagLog(stage: "CHAT_ENTER", cause: "SERVER_KICK", sid: await DYLoginState.sessionValue(), uid: DYAccountStore.shared.currentID, net: "KICK")
+            throw DYIMError.sessionKicked
+        }
         guard http == 200, let top = DYPB.decode(data) else { throw DYIMError.badResponse("HTTP \(http)") }
         let status = top.int(3) ?? 0
         let msg = String((top.string(4) ?? "").prefix(60)).filter { $0.isASCII }
@@ -651,7 +656,10 @@ final class DYNativeIM {
         let t0 = Date()
         let (data, resp) = try await DYNative.session.data(for: r)
         let http = (resp as? HTTPURLResponse)?.statusCode ?? -1
-        if http == 200, Self.isKickDecision(data) { throw DYIMError.sessionKicked }
+        if http == 200, Self.isKickDecision(data) {
+            DYAccountStore.diagLog(stage: "CHAT_ENTER", cause: "SERVER_KICK", sid: ck.map["sessionid"], uid: DYAccountStore.shared.currentID, net: "KICK")
+            throw DYIMError.sessionKicked
+        }
         guard http == 200, let top = DYPB.decode(data) else {
             DYLiveModel.log("DDNATIVEIM cmd=\(cmd.rawValue) http=\(http) undecodable bytes=\(data.count) ctype=\((resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? "-")")
             throw DYIMError.badResponse("HTTP \(http)")

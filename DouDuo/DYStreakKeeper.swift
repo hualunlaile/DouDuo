@@ -216,8 +216,9 @@ final class DYStreakKeeper: ObservableObject {
         guard !bootstrapped else { return }
         bootstrapped = true
         scheduleNextRun()
-        // 等 Keychain 恢复与 WebKit Cookie 挂载就绪
-        try? await Task.sleep(for: .seconds(2))
+        // 等冷启动认证恢复栅栏与 WebKit Cookie 挂载就绪
+        await DYSessionWatch.shared.waitUntilBootstrapped()
+        try? await Task.sleep(for: .seconds(1))
         await tick(reason: "launch")
     }
 

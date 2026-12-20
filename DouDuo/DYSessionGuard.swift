@@ -14,11 +14,12 @@ import WebKit
 ///    后台页面无人操作却去登出，只会作废这份凭据，存着的账号也切不回来。
 /// 2. 本机 sessionid 从「有」变「没有」且不是 App 自己退出/切换时，弹「抖音登录已失效」，可直接去重新登录。
 enum DYLogoutBlock {
-    static let identifier = "dd-block-web-logout-v1"
-    /// WebKit 内容规则：url-filter 是正则，JSON 里 `\\.` 即正则的字面点
-    static let rules = #"[{"trigger":{"url-filter":"douyin\\.com/passport/(web|user)/logout"},"action":{"type":"block"}}]"#
+    static let identifier = "dd-block-web-logout-v3"
+    /// WebKit 内容规则（严禁使用正则 `|` 分支，WKContentRuleList 编译器不支持 disjunction，必须拆成独立规则）
+    static let rules = #"[{"trigger":{"url-filter":"douyin\\.com/passport/web/logout"},"action":{"type":"block"}},{"trigger":{"url-filter":"douyin\\.com/passport/user/logout"},"action":{"type":"block"}},{"trigger":{"url-filter":"douyin\\.com/passport/general/logout"},"action":{"type":"block"}},{"trigger":{"url-filter":"sso\\.douyin\\.com/.*logout"},"action":{"type":"block"}}]"#
     /// 零窗口同步拦截脚本：在 WKContentRuleList 异步编译完成之前即在 documentStart 拦住登出请求；
-    /// 使用 native(fn, orig) 保留原生 toString()（防止提前击穿 DouyinFeedView 的 sdkReady() 与安全 SDK 校验）
+    /// 使用 native(fn, orig) 保留原生 toString()（防止提前击穿 DouyinFeedView 的 sdkReady() 与安全 SDK 校验）；
+    /// 命中登出时返回网络阻断错误（严禁伪造 200 success，避免前端误以为登出成功而主动清空本地登录态）
     private static let syncBlockJS = #"""
     (function(){
       if (window.__ddLogoutBlockInstalled) return;
@@ -35,15 +36,15 @@ enum DYLogoutBlock {
         return fn;
       };
       const urlOf = u => typeof u === 'string' ? u : (u && typeof u.url === 'string' ? u.url : String(u || ''));
-      const isLogout = u => /\/passport\/(web|user)\/logout/i.test(urlOf(u));
+      const isLogout = u => {
+        const s = urlOf(u);
+        return /\/passport\/(web|user|general)\/logout/i.test(s) || /sso\.douyin\.com\/.*logout/i.test(s);
+      };
       const origFetch = window.fetch;
       if (typeof origFetch === 'function') {
         window.fetch = native(function(input, init) {
           if (isLogout(input)) {
-            return Promise.resolve(new Response('{"message":"success"}', {
-              status: 200,
-              headers: { 'Content-Type': 'application/json' }
-            }));
+            return Promise.reject(new TypeError('Blocked logout request'));
           }
           return origFetch.apply(this, arguments);
         }, origFetch);
@@ -56,14 +57,23 @@ enum DYLogoutBlock {
           return origOpen.apply(this, arguments);
         }, origOpen);
         XMLHttpRequest.prototype.send = native(function() {
-          if (this.__ddBlockLogout) return;
+          if (this.__ddBlockLogout) {
+            const x = this;
+            setTimeout(() => {
+              try {
+                x.dispatchEvent(new Event('error'));
+                x.dispatchEvent(new Event('loadend'));
+              } catch (e) {}
+            }, 0);
+            return;
+          }
           return origSend.apply(this, arguments);
         }, origSend);
       }
       if (typeof navigator.sendBeacon === 'function') {
         const origBeacon = navigator.sendBeacon;
         navigator.sendBeacon = native(function(u, d) {
-          return isLogout(u) ? true : origBeacon.apply(this, arguments);
+          return isLogout(u) ? false : origBeacon.apply(this, arguments);
         }, origBeacon);
       }
     })();
@@ -133,22 +143,56 @@ final class DYSessionWatch: NSObject, WKHTTPCookieStoreObserver {
     static let shared = DYSessionWatch()
     private var last: String??
     private var started = false
+    private var bootDone = false
+    private var bootWaiters: [(id: UUID, cont: CheckedContinuation<Void, Never>)] = []
     /// App 自己在退出 / 切换账号 / 登录页里：这时 sessionid 消失是预期内的，不弹
     var suppressed = 0
     var loginScreenOpen = false
+
+    /// 冷启动认证恢复栅栏：在启动自愈完成前挂起 UI/业务层的「未登录」判定（有 cookie 时 <5ms 即放行，最长等 timeout 秒）
+    func waitUntilBootstrapped(timeout: Double = 3.5) async {
+        if !started { start() }
+        if bootDone { return }
+        let waiterID = UUID()
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            if bootDone {
+                cont.resume()
+                return
+            }
+            bootWaiters.append((waiterID, cont))
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(timeout))
+                self?.finishBootWaiter(waiterID)
+            }
+        }
+    }
+
+    private func finishBootWaiter(_ id: UUID) {
+        guard let idx = bootWaiters.firstIndex(where: { $0.id == id }) else { return }
+        let entry = bootWaiters.remove(at: idx)
+        entry.cont.resume()
+    }
+
+    private func markBootDone() {
+        bootDone = true
+        let pending = bootWaiters
+        bootWaiters.removeAll()
+        pending.forEach { $0.cont.resume() }
+    }
 
     func start() {
         guard !started else { return }
         started = true
         WKWebsiteDataStore.default().httpCookieStore.add(self)
         Task {
+            defer { markBootDone() }
             let initial = await DYLoginState.sessionValue()
             last = .some(initial)
             // 冷启动时 sessionid 已经不在（进程被杀前 WebKit 没把它留住）：基线直接是 nil，
-            // 后面的 isLoss 永远不成立，Keychain 快照也就没人去用。记录里还有当前账号时在这里自愈一次。
-            if Self.shouldRestoreAtLaunch(session: initial, hasCurrentAccount: DYAccountStore.shared.currentID != nil) {
+            // 后面的 isLoss 永远不成立，快照也就没人去用。记录里还有当前账号或待晋升快照时在这里自愈一次。
+            if Self.shouldRestoreAtLaunch(session: initial, hasCurrentAccount: DYAccountStore.shared.hasSavedSessionSnapshot) {
                 DYLiveModel.log("DDSESSION launch without sessionid → try keychain restore")
-                if await DYAccountStore.shared.restoreCurrentIfPossible() {
+                if await DYAccountStore.shared.restoreCurrentIfPossible(fromLaunch: true) {
                     last = .some(await DYLoginState.sessionValue())
                     DYNativeCookies.invalidate()
                     DYAccountStore.sessionDidChange()
@@ -156,6 +200,10 @@ final class DYSessionWatch: NSObject, WKHTTPCookieStoreObserver {
                     DYStreakKeeper.shared.notifyAuthReady()
                     DYLiveModel.log("DDSESSION restored at launch, no prompt")
                 }
+            } else if let initial {
+                // 冷启动仍有登录态：顺手把任何 session-only 认证 Cookie 升级为持久 Cookie，防止下次杀进程丢
+                _ = await DYAccountStore.upgradeSessionCookiesInWebKit()
+                DYAccountStore.diagLog(stage: "LAUNCH_BOOT", cause: "PRESENT", sid: initial, uid: DYAccountStore.shared.currentID)
             }
         }
     }

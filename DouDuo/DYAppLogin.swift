@@ -257,11 +257,22 @@ struct DYAppLoginScreen: View {
     private func digits(_ s: String) -> String { s.filter(\.isNumber) }
 }
 
-/// 登录态只看共享 cookie 里有没有 sessionid：不依赖签名页有没有加载好
+/// 登录态只看共享 cookie 里有没有未过期、非空墓碑的 sessionid / sessionid_ss：不依赖签名页有没有加载好
 enum DYLoginState {
+    private static func isValidValue(_ v: String) -> Bool {
+        let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !t.isEmpty && t.lowercased() != "deleted" && t.lowercased() != "null"
+    }
+
     @MainActor static func sessionValue() async -> String? {
-        let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
-        return cookies.first { $0.name == "sessionid" && $0.domain.hasSuffix("douyin.com") && !$0.value.isEmpty }?.value
+        let now = Date()
+        let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies().filter { c in
+            c.domain.hasSuffix("douyin.com")
+                && isValidValue(c.value)
+                && (c.expiresDate == nil || c.expiresDate! > now)
+        }
+        return cookies.first { $0.name == "sessionid" }?.value
+            ?? cookies.first { $0.name == "sessionid_ss" }?.value
     }
     @MainActor static func hasSession() async -> Bool { await sessionValue() != nil }
 }
@@ -298,6 +309,7 @@ final class DYLoginPage: NSObject, ObservableObject, WKNavigationDelegate {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()   // 跟签名页 / 网页版共用登录态
         DYTrustLogin.install(in: cfg)       // 登录成功后的「是否保存登录信息？」默认点「保存」
+        DYLogoutBlock.install(in: cfg)      // 登录后跳转期间不许页面脚本反向触发登出
         DYKeyStateProbe.install(in: cfg, tag: "login")
         web = WKWebView(frame: CGRect(x: 0, y: 0, width: 420, height: 760), configuration: cfg)
         web.customUserAgent = DouyinWeb.userAgent
@@ -550,23 +562,29 @@ final class DYLoginPage: NSObject, ObservableObject, WKNavigationDelegate {
             message = nil; busy = true; savingTrust = true
             let clicked = await DYTrustLogin.waitClicked(in: web, seconds: 7)
             DYLiveModel.log("DDTRUST login-page clicked=\(clicked) path=\(web.url?.path ?? "-")")
-            savingTrust = false; busy = false; loggedIn = true
             // 网页登录成功：之前原生扫码留下的会话必须作废，后续请求才会按这次网页登录的 cookie / 签名走。
             // ⚠️ 原生扫码成功也会把 cookie 灌进网页（pushToWebKit），这里的隐藏登录页随即看到「新 sessionid」——
             // 那是原生会话本身，不能删：sessionid 跟罐里的一致就跳过
-            let web = await DYLoginState.sessionValue()
-            if web == nil || web != DYCookieJar.shared.value("sessionid") {
+            let webSession = await DYLoginState.sessionValue()
+            if webSession == nil || webSession != DYCookieJar.shared.value("sessionid") {
                 DYCookieJar.dropNativeSession(reason: "web-login")
             }
+            // 先落盘再关弹窗：同步把本页的登录 Cookie（含 Session Cookie 持久化补齐）与 security-sdk 密钥落盘，
+            // 彻底消除 dismiss() → bridge.reload() 竞态及登录后立即杀进程丢登录问题。
+            _ = await DYAccountStore.shared.savePendingLoginSnapshot(from: self.web)
+            DYAccountStore.shared.markLoginCompleted()
             DYAccountStore.sessionDidChange()
-            // 以前只有进「我的」页拉到资料才会 remember，登录页直接关掉/换账号时本机没有快照，
-            // 之后 cookie 一被清就无从恢复。这里登录成功当场存一份。
+            savingTrust = false; busy = false; loggedIn = true
+            // 随后异步拉取个人资料把待绑定快照晋升为具名账号（给 reload 留出 2 次重试窗口，失败也不丢会话）
             Task { @MainActor in
-                if let me = try? await DouyinBridge.primary?.selfProfile() {
-                    await DYAccountStore.shared.remember(me)
-                } else {
-                    DYLiveModel.log("DDAPPLOGIN remember skipped: profile unavailable")
+                for delay in [0.6, 3.0] {
+                    try? await Task.sleep(for: .seconds(delay))
+                    if let me = try? await DouyinBridge.primary?.selfProfile() {
+                        await DYAccountStore.shared.remember(me)
+                        return
+                    }
                 }
+                DYLiveModel.log("DDAPPLOGIN remember deferred: profile unavailable (pending snapshot persisted)")
             }
         }
         else if web.url?.path.hasPrefix("/login_page") != true {

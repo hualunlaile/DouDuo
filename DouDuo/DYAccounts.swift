@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import SwiftUI
@@ -25,16 +26,39 @@ final class DYAccountStore: ObservableObject {
 
     private static let listKey = "douduo_accounts_v1"
     private static let currentKey = "douduo_account_current_v1"
+    private static let pendingKey = "douduo_account_pending_v1"
+    private static let pendingAccountID = "__pending__"
     private static let service = "me.rrmm.douduo.accounts"
     /// 自动恢复的冷却时间。抖音真的把凭据作废时别反复灌旧 cookie，越试越像机器人。
     private static let autoRestoreCooldown: TimeInterval = 60 * 60
     private static var lastAutoRestore = Date.distantPast
     private var autoSaveStarted = false
+    /// 登录确认完成时刻（用于切后台缓存清理宽限期，避免与 WebKit 落盘竞争）
+    private(set) var lastLoginConfirmedAt: Date = .distantPast
+    /// 最近一次快照持久化后端：kc=Keychain / fb=沙盒加密文件回退 / err:OSStatus
+    private(set) var lastStorageBackend: String = "kc"
+    /// 是否存在尚未绑定 uid 的待晋升登录快照（扫码/验证码刚成功即落盘，防杀进程丢会话）
+    @Published private(set) var hasPendingSession: Bool = false
+
+    /// 是否存在可恢复的本机登录记录（已绑定账号或待晋升登录快照）
+    var hasSavedSessionSnapshot: Bool { currentID != nil || hasPendingSession }
+
+    /// 刚完成登录后的短宽限期（秒），避免切后台立刻清理 WebKit 缓存干扰 Cookie 落盘
+    var inPostLoginGraceWindow: Bool { Date().timeIntervalSince(lastLoginConfirmedAt) < 15 }
+
+    /// 认证相关 Cookie 名称：若抖音下发为无过期时间的 session cookie，补齐持久过期时间防杀进程被 WebKit 清掉
+    private static let persistentAuthCookieNames: Set<String> = [
+        "sessionid", "sessionid_ss", "sid_tt", "sid_guard", "uid_tt", "uid_tt_ss",
+        "sid_ucp_v1", "ssid_ucp_v1", "passport_csrf_token", "passport_csrf_token_default",
+        "odin_tt", "ttwid", "passport_auth_status", "passport_auth_status_ss"
+    ]
+    private static let sessionCookieFallbackTTL: TimeInterval = 30 * 24 * 3600
 
     init() {
         if let d = UserDefaults.standard.data(forKey: Self.listKey),
            let a = try? JSONDecoder().decode([DYSavedAccount].self, from: d) { accounts = a }
         currentID = UserDefaults.standard.string(forKey: Self.currentKey)
+        hasPendingSession = UserDefaults.standard.bool(forKey: Self.pendingKey)
     }
 
     #if DEBUG
@@ -63,30 +87,115 @@ final class DYAccountStore: ObservableObject {
 
     // MARK: 登录后记账号
 
+    private static func isValidCookieValue(_ v: String) -> Bool {
+        let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !t.isEmpty && t.lowercased() != "deleted" && t.lowercased() != "null"
+    }
+
     private static func hasValidSessionCookie(_ cookies: [HTTPCookie]) -> Bool {
         let now = Date()
         return cookies.contains { c in
             (c.name == "sessionid" || c.name == "sessionid_ss")
-                && !c.value.isEmpty
+                && isValidCookieValue(c.value)
                 && (c.expiresDate == nil || c.expiresDate! > now)
         }
     }
 
-    /// 当前登录的人：把这份登录 cookie 存起来（同一个 uid 覆盖）
+    /// 过滤已过期与空墓碑 Cookie，并为无 expiresDate 的核心认证 Session Cookie 补齐持久化过期时间
+    static func normalizedForPersistence(_ cookies: [HTTPCookie], now: Date = Date()) -> [HTTPCookie] {
+        let fallbackExpiry = now.addingTimeInterval(sessionCookieFallbackTTL)
+        return cookies.compactMap { c in
+            if let exp = c.expiresDate, exp <= now { return nil }
+            guard isValidCookieValue(c.value) else { return nil }
+            if c.expiresDate == nil, persistentAuthCookieNames.contains(c.name) {
+                var props = c.properties ?? [:]
+                props[.expires] = fallbackExpiry
+                props.removeValue(forKey: .discard)
+                return HTTPCookie(properties: props) ?? c
+            }
+            return c
+        }
+    }
+
+    /// 把 WKWebsiteDataStore 中无过期时间的认证 Session Cookie 就地升级为持久 Cookie，确保杀进程后仍可留存
+    @discardableResult
+    static func upgradeSessionCookiesInWebKit() async -> Int {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        let all = await store.allCookies().filter { isDouyin($0.domain) }
+        let now = Date()
+        let fallbackExpiry = now.addingTimeInterval(sessionCookieFallbackTTL)
+        var upgraded = 0
+        for c in all where c.expiresDate == nil && persistentAuthCookieNames.contains(c.name) && isValidCookieValue(c.value) {
+            var props = c.properties ?? [:]
+            props[.expires] = fallbackExpiry
+            props.removeValue(forKey: .discard)
+            if let persistent = HTTPCookie(properties: props) {
+                await store.setCookie(persistent)
+                upgraded += 1
+            }
+        }
+        return upgraded
+    }
+
+    /// 统一 1 行实证诊断日志（不泄露任何完整凭据，仅输出前 6 位短前缀）
+    static func diagLog(stage: String, cause: String, sid: String?, uid: String? = nil, net: String = "NONE") {
+        let sidTag = sid.flatMap { $0.isEmpty ? nil : String($0.prefix(6)) } ?? "NONE"
+        let uidTag = uid.flatMap { $0.isEmpty ? nil : "…" + String($0.suffix(4)) } ?? "NONE"
+        let kcTag = DYAccountStore.shared.lastStorageBackend
+        DYLiveModel.log("DDDIAG stage=\(stage) cause=\(cause) sid=\(sidTag) uid=\(uidTag) kc=\(kcTag) net=\(net)")
+    }
+
+    func markLoginCompleted() {
+        lastLoginConfirmedAt = Date()
+    }
+
+    /// 登录成功即刻落盘待绑定快照（必须在登录弹窗 dismiss() / bridge.reload() 之前 await 完成）：
+    /// 即使还没拉到 selfProfile() 或用户立刻杀进程，冷启动仍能完整恢复登录 Cookie 与安全 SDK 密钥。
+    @discardableResult
+    func savePendingLoginSnapshot(from loginWeb: WKWebView?) async -> Bool {
+        _ = await Self.upgradeSessionCookiesInWebKit()
+        let rawCookies = await Self.douyinCookies()
+        let cookies = Self.normalizedForPersistence(rawCookies)
+        guard Self.hasValidSessionCookie(cookies), let blob = Self.encode(cookies) else {
+            Self.diagLog(stage: "LOGIN_SAVE", cause: "COOKIE_NIL", sid: nil, uid: currentID)
+            return false
+        }
+        let sid = cookies.first { $0.name == "sessionid" }?.value ?? cookies.first { $0.name == "sessionid_ss" }?.value
+        let saved = Self.secretSet(blob, account: Self.pendingAccountID)
+        await Self.saveExtras(uid: Self.pendingAccountID, cookies: cookies, preferredWeb: loginWeb)
+        hasPendingSession = true
+        lastLoginConfirmedAt = Date()
+        UserDefaults.standard.set(true, forKey: Self.pendingKey)
+        UserDefaults.standard.synchronize()
+        DYNativeCookies.invalidate()
+        Self.diagLog(stage: "LOGIN_SAVE", cause: saved ? "OK_PENDING" : "KC_FAIL", sid: sid, uid: currentID)
+        DYLiveModel.log("DDACCOUNT pending-saved cookies=\(cookies.count) backend=\(lastStorageBackend)")
+        return saved
+    }
+
+    /// 当前登录的人：把这份登录 cookie 存起来（同一个 uid 覆盖），并把待绑定快照里的安全 SDK 密钥合并晋升
     func remember(_ user: DYUser) async {
         guard !user.uid.isEmpty else { return }
-        let cookies = await Self.douyinCookies()
+        _ = await Self.upgradeSessionCookiesInWebKit()
+        let cookies = Self.normalizedForPersistence(await Self.douyinCookies())
         guard Self.hasValidSessionCookie(cookies) else { return }
         guard let blob = Self.encode(cookies) else { return }
-        Self.keychainSet(blob, account: user.uid)
-        await Self.saveExtras(uid: user.uid, cookies: cookies)
+        _ = Self.secretSet(blob, account: user.uid)
+        await Self.saveExtras(uid: user.uid, cookies: cookies, mergingPending: hasPendingSession)
+        if hasPendingSession {
+            Self.forget(Self.pendingAccountID)
+            hasPendingSession = false
+            UserDefaults.standard.set(false, forKey: Self.pendingKey)
+        }
         let entry = DYSavedAccount(id: user.uid, name: user.name, avatar: user.avatar, secUid: user.secUid, savedAt: Date())
         if let i = accounts.firstIndex(where: { $0.id == user.uid }) { accounts[i] = entry } else { accounts.append(entry) }
         currentID = user.uid
         persist()
         DYNativeCookies.invalidate()
         DYStreakKeeper.shared.notifyAuthReady()
-        DYLiveModel.log("DDACCOUNT remember uid=…\(user.uid.suffix(4)) n=\(accounts.count) cookies=\(cookies.count)")
+        let sid = cookies.first { $0.name == "sessionid" }?.value ?? cookies.first { $0.name == "sessionid_ss" }?.value
+        Self.diagLog(stage: "LOGIN_SAVE", cause: "OK_BOUND", sid: sid, uid: user.uid)
+        DYLiveModel.log("DDACCOUNT remember uid=…\(user.uid.suffix(4)) n=\(accounts.count) cookies=\(cookies.count) backend=\(lastStorageBackend)")
     }
 
     // MARK: 切换 / 退出 / 移除
@@ -94,10 +203,11 @@ final class DYAccountStore: ObservableObject {
     /// 切到存着的账号：整份登录快照换回去——cookie、网页安全 SDK 的密钥、原生扫码登录的 cookie 罐 / 票据 / 私钥。
     /// 只换 cookie 不够：登录绑着设备密钥，对不上的话写操作失败、严重时抖音直接作废登录（见 DYAccountLoginExtras）。
     func switchTo(_ account: DYSavedAccount) async -> Bool {
-        guard let blob = Self.keychainGet(account: account.id), let cookies = Self.decode(blob), !cookies.isEmpty else {
+        guard let blob = Self.secretGet(account: account.id), let rawCookies = Self.decode(blob), !rawCookies.isEmpty else {
             DYLiveModel.log("DDACCOUNT switch missing uid=…\(account.id.suffix(4))")
             return false
         }
+        let cookies = Self.normalizedForPersistence(rawCookies)
         // 先把当前账号的最新快照存一下（抖音会续期 cookie / 票据，别拿旧的覆盖）
         await refreshCurrentSnapshot()
         let extras = Self.loadExtras(account.id)
@@ -108,6 +218,11 @@ final class DYAccountStore: ObservableObject {
         if extras.hasNativeLogin { Self.importNativeLogin(extras) }
         let restored = await Self.restoreWebStorage(extras.webStorage)
         currentID = account.id
+        if hasPendingSession {
+            Self.forget(Self.pendingAccountID)
+            hasPendingSession = false
+            UserDefaults.standard.set(false, forKey: Self.pendingKey)
+        }
         persist()
         Self.clearAccountCaches()
         DYLiveModel.log("DDACCOUNT switch uid=…\(account.id.suffix(4)) cookies=\(cookies.count) \(extras.logSummary) webRestored=\(restored.map(String.init) ?? "fail")")
@@ -128,6 +243,11 @@ final class DYAccountStore: ObservableObject {
         // 原生扫码登录那一份也要清：不清的话原生请求仍按上一个账号发
         Self.clearNativeLogin()
         currentID = nil
+        if hasPendingSession {
+            Self.forget(Self.pendingAccountID)
+            hasPendingSession = false
+            UserDefaults.standard.set(false, forKey: Self.pendingKey)
+        }
         if forget {
             if let id = leaving { Self.forget(id) }
             accounts.removeAll { $0.id == leaving }
@@ -143,7 +263,7 @@ final class DYAccountStore: ObservableObject {
 
     /// 从列表里移除（连同存着的登录凭据和这个账号的消息缓存）
     func remove(_ account: DYSavedAccount) {
-        if let blob = Self.keychainGet(account: account.id, quiet: true), let cookies = Self.decode(blob) {
+        if let blob = Self.secretGet(account: account.id, quiet: true), let cookies = Self.decode(blob) {
             DYMessageCache.purge(scope: DYMessageCache.scope(of: cookies))
         }
         Self.forget(account.id)
@@ -155,14 +275,25 @@ final class DYAccountStore: ObservableObject {
     private static func forget(_ id: String) {
         keychainDelete(account: id)
         keychainDelete(account: extrasAccount(id))
+        fallbackDelete(account: id)
+        fallbackDelete(account: extrasAccount(id))
     }
 
     /// 当前账号的 cookie 刷新一份进 Keychain（只有当前 sessionid 非空且未过期才覆写，防止掉线态冲掉有效备份）
     private func refreshCurrentSnapshot() async {
-        guard let id = currentID, accounts.contains(where: { $0.id == id }) else { return }
-        let cookies = await Self.douyinCookies()
+        let targetID: String?
+        if let id = currentID, accounts.contains(where: { $0.id == id }) {
+            targetID = id
+        } else if hasPendingSession {
+            targetID = Self.pendingAccountID
+        } else {
+            targetID = nil
+        }
+        guard let id = targetID else { return }
+        _ = await Self.upgradeSessionCookiesInWebKit()
+        let cookies = Self.normalizedForPersistence(await Self.douyinCookies())
         guard Self.hasValidSessionCookie(cookies), let blob = Self.encode(cookies) else { return }
-        Self.keychainSet(blob, account: id)
+        _ = Self.secretSet(blob, account: id)
         await Self.saveExtras(uid: id, cookies: cookies)
     }
 
@@ -180,28 +311,45 @@ final class DYAccountStore: ObservableObject {
     }
 
     /// 登录被清掉时的一次自愈：用本机存的那份快照把 cookie / 安全 SDK 密钥 / 原生票据写回去。
-    /// 只在账号仍在列表里、快照里有 sessionid、且冷却时间已过时做；失败就交给上层弹重新登录。
-    func restoreCurrentIfPossible() async -> Bool {
-        guard let id = currentID, accounts.contains(where: { $0.id == id }),
-              let blob = Self.keychainGet(account: id), let cookies = Self.decode(blob),
-              cookies.contains(where: { $0.name == "sessionid" && !$0.value.isEmpty }) else {
-            DYLiveModel.log("DDACCOUNT auto-restore skip: no saved snapshot")
+    /// 支持已绑定账号快照，也支持登录刚完成尚未拿到 uid 的待晋升快照；冷却防反复拉扯。
+    func restoreCurrentIfPossible(fromLaunch: Bool = false) async -> Bool {
+        let targetID: String?
+        if let id = currentID, accounts.contains(where: { $0.id == id }) {
+            targetID = id
+        } else if hasPendingSession {
+            targetID = Self.pendingAccountID
+        } else {
+            targetID = nil
+        }
+        guard let id = targetID,
+              let blob = Self.secretGet(account: id),
+              let rawCookies = Self.decode(blob),
+              Self.hasValidSessionCookie(rawCookies) else {
+            Self.diagLog(stage: fromLaunch ? "LAUNCH_BOOT" : "COOKIE_OBS",
+                         cause: targetID == nil ? "NO_SNAP" : "KC_FAIL",
+                         sid: nil, uid: currentID)
+            DYLiveModel.log("DDACCOUNT auto-restore skip: no saved snapshot target=\(targetID ?? "nil")")
             return false
         }
         let now = Date()
-        guard now.timeIntervalSince(Self.lastAutoRestore) >= Self.autoRestoreCooldown else {
+        if !fromLaunch, now.timeIntervalSince(Self.lastAutoRestore) < Self.autoRestoreCooldown {
             DYLiveModel.log("DDACCOUNT auto-restore skip: cooldown")
             return false
         }
         Self.lastAutoRestore = now
+        let cookies = Self.normalizedForPersistence(rawCookies, now: now)
+        DYSessionWatch.shared.suppressed += 1
+        defer { Task { @MainActor in try? await Task.sleep(for: .seconds(2)); DYSessionWatch.shared.suppressed -= 1 } }
         let store = WKWebsiteDataStore.default().httpCookieStore
         for c in cookies { await store.setCookie(c) }
         let extras = Self.loadExtras(id)
         if extras.hasNativeLogin { Self.importNativeLogin(extras) }
         _ = await Self.restoreWebStorage(extras.webStorage)
-        let value = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
-            .first { $0.name == "sessionid" && $0.domain.hasSuffix("douyin.com") && !$0.value.isEmpty }?.value
-        DYLiveModel.log("DDACCOUNT auto-restore uid=…\(id.suffix(4)) \(extras.logSummary) session=\(value == nil ? "fail" : "ok")")
+        let value = await DYLoginState.sessionValue()
+        Self.diagLog(stage: fromLaunch ? "LAUNCH_BOOT" : "COOKIE_OBS",
+                     cause: value == nil ? "RESTORE_FAIL" : (id == Self.pendingAccountID ? "RESTORED_PENDING" : "RESTORED"),
+                     sid: value, uid: id == Self.pendingAccountID ? nil : id)
+        DYLiveModel.log("DDACCOUNT auto-restore target=\(id == Self.pendingAccountID ? "pending" : "…" + String(id.suffix(4))) \(extras.logSummary) backend=\(lastStorageBackend) session=\(value == nil ? "fail" : "ok")")
         return value != nil
     }
 
@@ -210,18 +358,21 @@ final class DYAccountStore: ObservableObject {
     static func extrasAccount(_ uid: String) -> String { uid + "#extras" }
 
     private static func loadExtras(_ uid: String) -> DYAccountLoginExtras {
-        keychainGet(account: extrasAccount(uid), quiet: true)
+        secretGet(account: extrasAccount(uid), quiet: true)
             .flatMap { try? JSONDecoder().decode(DYAccountLoginExtras.self, from: $0) } ?? DYAccountLoginExtras()
     }
 
-    /// 读当前这份：签名页网页的安全 SDK 密钥；原生扫码登录只在它的 sessionid 就是当前登录时才算这个账号的
-    private static func captureExtras(cookies: [HTTPCookie]) async -> DYAccountLoginExtras {
+    /// 读当前这份：优先从刚刚完成登录的网页（preferredWeb）或签名页读安全 SDK 密钥
+    private static func captureExtras(cookies: [HTTPCookie], preferredWeb: WKWebView? = nil) async -> DYAccountLoginExtras {
         var out = DYAccountLoginExtras()
-        if let web = DouyinBridge.primary?.web, web.url?.host == "www.douyin.com",
-           let raw = try? await web.callAsyncJavaScript(DYWebStorageScript.read, contentWorld: .page) as? [String: Any] {
-            out.webStorage = DYAccountLoginExtras.filterWebStorage(raw)
+        let candidates = [preferredWeb, DouyinBridge.primary?.web].compactMap { $0 }
+        for web in candidates where web.url?.host == "www.douyin.com" {
+            if let raw = try? await web.callAsyncJavaScript(DYWebStorageScript.read, contentWorld: .page) as? [String: Any] {
+                let filtered = DYAccountLoginExtras.filterWebStorage(raw)
+                if !filtered.isEmpty { out.webStorage = filtered; break }
+            }
         }
-        let session = cookies.first { $0.name == "sessionid" }?.value
+        let session = cookies.first { $0.name == "sessionid" }?.value ?? cookies.first { $0.name == "sessionid_ss" }?.value
         if let st = DYNativeTicket.exportState(), let jarSession = DYCookieJar.shared.value("sessionid"), jarSession == session {
             out.nativeJar = DYCookieJar.shared.cookies
             out.nativeTicket = st.ticket
@@ -230,11 +381,13 @@ final class DYAccountStore: ObservableObject {
         return out
     }
 
-    private static func saveExtras(uid: String, cookies: [HTTPCookie]) async {
-        let merged = loadExtras(uid).merging(newer: await captureExtras(cookies: cookies))
+    private static func saveExtras(uid: String, cookies: [HTTPCookie], preferredWeb: WKWebView? = nil, mergingPending: Bool = false) async {
+        var base = loadExtras(uid)
+        if mergingPending { base = base.merging(newer: loadExtras(pendingAccountID)) }
+        let merged = base.merging(newer: await captureExtras(cookies: cookies, preferredWeb: preferredWeb))
         guard let d = try? JSONEncoder().encode(merged) else { return }
-        keychainSet(d, account: extrasAccount(uid))
-        DYLiveModel.log("DDACCOUNT extras saved uid=…\(uid.suffix(4)) \(merged.logSummary)")
+        _ = secretSet(d, account: extrasAccount(uid))
+        DYLiveModel.log("DDACCOUNT extras saved target=\(uid == pendingAccountID ? "pending" : "…" + String(uid.suffix(4))) \(merged.logSummary)")
     }
 
     /// 原生扫码登录的那一份（cookie 罐 + 票据 + 私钥）：全局只有一份，换账号时必须清掉或换成那个账号的
@@ -263,6 +416,8 @@ final class DYAccountStore: ObservableObject {
     private func persist() {
         if let d = try? JSONEncoder().encode(accounts) { UserDefaults.standard.set(d, forKey: Self.listKey) }
         UserDefaults.standard.set(currentID, forKey: Self.currentKey)
+        UserDefaults.standard.set(hasPendingSession, forKey: Self.pendingKey)
+        UserDefaults.standard.synchronize()
     }
 
     // MARK: cookie
@@ -333,33 +488,129 @@ final class DYAccountStore: ObservableObject {
         }
     }
 
-    // MARK: Keychain
+    // MARK: Keychain + 沙盒加密文件回退（兼容侧载重签名 Keychain 返回 -34018 等异常）
 
     private static func baseQuery(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
     }
 
-    private static func keychainSet(_ data: Data, account: String) {
+    @discardableResult
+    private static func keychainSet(_ data: Data, account: String) -> OSStatus {
         let q = baseQuery(account)
         let attrs: [String: Any] = [kSecValueData as String: data,
                                     kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
         var st = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
         if st == errSecItemNotFound { st = SecItemAdd(q.merging(attrs) { $1 } as CFDictionary, nil) }
         if st != errSecSuccess { DYLiveModel.log("DDACCOUNT keychain set status=\(st)") }
+        return st
     }
 
-    private static func keychainGet(account: String, quiet: Bool = false) -> Data? {
+    private static func keychainGet(account: String, quiet: Bool = false) -> (data: Data?, status: OSStatus) {
         var q = baseQuery(account)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
         let st = SecItemCopyMatching(q as CFDictionary, &out)
         if st != errSecSuccess, !(quiet && st == errSecItemNotFound) { DYLiveModel.log("DDACCOUNT keychain get status=\(st)") }
-        return st == errSecSuccess ? out as? Data : nil
+        return (st == errSecSuccess ? out as? Data : nil, st)
     }
 
     private static func keychainDelete(account: String) {
         SecItemDelete(baseQuery(account) as CFDictionary)
+    }
+
+    /// 优先写 Keychain，同时写入沙盒 AES-GCM 加密备份（防侧载重签名 Keychain 权限异常或跨进程读取失败）
+    @discardableResult
+    private static func secretSet(_ data: Data, account: String) -> Bool {
+        let st = keychainSet(data, account: account)
+        let fbOk = fallbackSet(data, account: account)
+        if st == errSecSuccess {
+            DYAccountStore.shared.lastStorageBackend = "kc"
+            return true
+        }
+        DYAccountStore.shared.lastStorageBackend = fbOk ? "fb(\(st))" : "err(\(st))"
+        return fbOk
+    }
+
+    /// 优先读 Keychain；若 Keychain 失败或缺失，自动回退读取沙盒 AES-GCM 加密备份
+    private static func secretGet(account: String, quiet: Bool = false) -> Data? {
+        let kc = keychainGet(account: account, quiet: quiet)
+        if let d = kc.data {
+            DYAccountStore.shared.lastStorageBackend = "kc"
+            return d
+        }
+        if let fb = fallbackGet(account: account) {
+            DYAccountStore.shared.lastStorageBackend = kc.status == errSecItemNotFound ? "fb" : "fb(\(kc.status))"
+            return fb
+        }
+        if kc.status != errSecSuccess && kc.status != errSecItemNotFound {
+            DYAccountStore.shared.lastStorageBackend = "err(\(kc.status))"
+        }
+        return nil
+    }
+
+    private static var fallbackDir: URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        var dir = base.appendingPathComponent("dd-auth-fallback-v1", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                     attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+            var rv = URLResourceValues(); rv.isExcludedFromBackup = true
+            try? dir.setResourceValues(rv)
+        }
+        return dir
+    }
+
+    private static func fallbackKey() -> SymmetricKey? {
+        guard let dir = fallbackDir else { return nil }
+        var keyURL = dir.appendingPathComponent(".k")
+        if let raw = try? Data(contentsOf: keyURL), raw.count == 32 {
+            return SymmetricKey(data: raw)
+        }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, 32, &bytes) == errSecSuccess else { return nil }
+        let keyData = Data(bytes)
+        do {
+            try keyData.write(to: keyURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            var rv = URLResourceValues(); rv.isExcludedFromBackup = true
+            try? keyURL.setResourceValues(rv)
+            return SymmetricKey(data: keyData)
+        } catch {
+            return nil
+        }
+    }
+
+    private static func fallbackFile(for account: String) -> URL? {
+        guard let dir = fallbackDir else { return nil }
+        let hash = SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
+        return dir.appendingPathComponent(hash + ".bin")
+    }
+
+    private static func fallbackSet(_ data: Data, account: String) -> Bool {
+        guard let key = fallbackKey(), var url = fallbackFile(for: account),
+              let box = try? AES.GCM.seal(data, using: key),
+              let sealed = box.combined else { return false }
+        do {
+            try sealed.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            var rv = URLResourceValues(); rv.isExcludedFromBackup = true
+            try? url.setResourceValues(rv)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static func fallbackGet(account: String) -> Data? {
+        guard let key = fallbackKey(), let url = fallbackFile(for: account),
+              let raw = try? Data(contentsOf: url),
+              let box = try? AES.GCM.SealedBox(combined: raw),
+              let plain = try? AES.GCM.open(box, using: key) else { return nil }
+        return plain
+    }
+
+    private static func fallbackDelete(account: String) {
+        guard let url = fallbackFile(for: account) else { return }
+        try? FileManager.default.removeItem(at: url)
     }
 }
 

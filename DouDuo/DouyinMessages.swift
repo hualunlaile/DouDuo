@@ -1729,9 +1729,9 @@ struct DYMessagesScreen: View {
         let scope = cache.accountScope
         defer { changingConversation = nil }
         do {
-            // 删除会话优先走原生接口；原生没成功（或是陌生人面板里的行）再退回网页菜单
+            // 删除会话仅在原生会话写开关打开时走原生接口，否则走官方网页菜单避免触发 imapi 写风控 KICK
             var done = false
-            if action == .delete, DYNativeChat.enabled, !row.stranger, row.id.hasPrefix("conversation:") {
+            if action == .delete, DYNativeSwitch.conversationSetting.on, DYNativeChat.enabled, !row.stranger, row.id.hasPrefix("conversation:") {
                 do {
                     try await DYNativeIM.shared.deleteConversation(String(row.id.dropFirst("conversation:".count)))
                     done = true
