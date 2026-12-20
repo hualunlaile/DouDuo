@@ -123,23 +123,25 @@ class MenuPolicyTests(unittest.TestCase):
         self.assertEqual(top.count(".frame(minWidth: 44, minHeight: 44)"), 2)
 
     def test_current_item_menu(self):
+        # 所有模式的「更多」都弹概念同款对话框（DYMoreBubble），不再用系统 Menu
         menu = block(UPSTREAM_PAGE, "private func moreMenu")
-        quick = block(menu, "ControlGroup")
-        self.assertIn("DYForwardMenu(item: item, bridge: bridge, foreground: fg)", quick)
-        self.assertIn('"下载"', quick)
-        self.assertNotIn("ShareLink", menu)
-        self.assertNotIn("danmaku", quick.lower())
-        self.assertLess(quick.index("DYForwardMenu"), quick.index('"不感兴趣"'))
-        self.assertLess(quick.index('"不感兴趣"'), quick.index('"下载"'))
-        self.assertNotIn("role: .destructive", quick)
-        self.assertEqual(menu.count('"不感兴趣"'), 1)
-        # 表层：倍速 / 静音 / 听书 / 自动连播 + 发弹幕；刷新推荐、弹幕设置、界面都只在设置页
-        for token in ('"douyin.quick.speed"', "$muted", "$bgPlay", "$autoNext", '"douyin.quick.autonext"',
-                      '"发弹幕"', "dm.showInput = true", "danmakuFocused = true", "moreExtras"):
-            self.assertIn(token, menu)
+        self.assertIn("DYMoreBubbleButton(items: { moreItems })", menu)
+        items = block(UPSTREAM_PAGE, "private var moreItems: [DYConceptMoreItem]")
+        self.assertNotIn("ShareLink", items)
+        self.assertLess(items.index('"不感兴趣"'), items.index('"下载"'))
+        self.assertEqual(items.count('"不感兴趣"'), 1)
+        for token in ('"douyin.quick.speed"', "muted.toggle()", "bgPlay.toggle()", "autoNext.toggle()",
+                      '"douyin.quick.autonext"', '"发弹幕"', "dm.showInput = true", "danmakuFocused = true",
+                      "DYVideoFit.moreIdentifier", '"设置"'):
+            self.assertIn(token, items)
         for gone in ("DYDanmakuOptions", "$chromeModeRaw", '"刷新推荐"', "界面模式"):
-            self.assertNotIn(gone, menu)
-        self.assertLess(menu.index('"发弹幕"'), menu.index("moreExtras"))
+            self.assertNotIn(gone, items)
+        self.assertLess(items.index('"发弹幕"'), items.index('"设置"'))
+        # 按钮列：全屏（铺满）键换成转发
+        rail = block(UPSTREAM_PAGE, "private func railSlots")
+        self.assertNotIn("DYRailSlot.fit", rail)
+        self.assertIn('id: "douyin.share"', rail)
+        self.assertNotIn("Menu {", UPSTREAM_PAGE[UPSTREAM_PAGE.index("private func moreMenu"):][:400])
 
     def test_danmaku_settings_only_in_settings_screen(self):
         self.assertNotIn("struct DYDanmakuOptions", EXTRAS)
@@ -148,20 +150,14 @@ class MenuPolicyTests(unittest.TestCase):
             self.assertIn(token, screen)
 
     def test_settings_paths_and_duration_preferences(self):
-        # 刷新推荐 / 弹幕 / 界面都在设置页。
-        upstream = block(UPSTREAM_ROOT, "private func moreExtrasMenu")
-        classic = block(FEED, "    private var moreExtrasMenu: some View")
-        for menu in (upstream, classic):
-            self.assertIn("DYSettingsButton()", menu)
-            for gone in ("DYHashtagFilterButton", "Label(\"设置\"", "$cacheCount", "播放设置", "内容偏好",
-                         '"刷新推荐"', "DYChromeModePicker", "DYDanmakuOptions"):
-                self.assertNotIn(gone, menu)
-            self.assertNotIn("@State", menu)
-        # 经典顶栏「更多」表层：静音 / 听书 / 自动连播
-        self.assertIn("$muted", classic)
-        self.assertIn("$bgPlay", classic)
-        self.assertIn("$autoNext", classic)
-        self.assertLess(classic.index("$bgPlay"), classic.index("DYSettingsButton()"))
+        # 刷新推荐 / 弹幕 / 界面都在设置页；经典底栏「更多」= 概念「更多」的开关 + 设置
+        classic = block(FEED, "    private var conceptMoreItems: [DYConceptMoreItem]")
+        for gone in ("DYHashtagFilterButton", "$cacheCount", "播放设置", "内容偏好", '"刷新推荐"',
+                     "DYChromeModePicker", "DYDanmakuOptions"):
+            self.assertNotIn(gone, classic)
+        for token in ("muted.toggle()", "bgPlay.toggle()", "autoNext.toggle()"):
+            self.assertIn(token, classic)
+        self.assertIn('conceptMoreItems + [DYConceptMoreItem(id: "douyin.settings"', FEED)
         self.assertNotIn("struct DYChromeModePicker", FEED)
         screen = (ROOT / "DouDuo/DYSettingsScreen.swift").read_text()
         order = ['Text("界面")', 'Text("播放")', 'Text("推荐")', 'Text("存储")', 'Text("关于")']

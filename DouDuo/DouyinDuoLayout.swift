@@ -266,10 +266,21 @@ struct DYRailInputLock: ViewModifier {
 /// Read the system bar edge beside the controls; older systems keep the trailing rail.
 struct DYAdaptiveActionRail<Content: View>: View {
     @ViewBuilder var content: (HorizontalEdge) -> Content
+    @AppStorage(DYConceptMetrics.capsuleLeftKey) private var capsuleLeftSetting = false
+    @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
+
+    /// 设置「胶囊靠左」：简洁 / 极简的按钮胶囊换到左缘（默认跟系统竖栏同一侧）
+    private var capsuleLeft: Bool {
+        capsuleLeftSetting && (chromeModeRaw == DDChromeMode.rail.rawValue || chromeModeRaw == DDChromeMode.minimal.rawValue)
+    }
 
     var body: some View {
         if #available(iOS 27.1, *) {
-            DYSystemActionRail(content: content)
+            if capsuleLeft {
+                content(.leading)
+            } else {
+                DYSystemActionRail(content: content)
+            }
         } else {
             content(.trailing)
         }
@@ -1036,7 +1047,7 @@ struct DYClosedPortraitAlignment: ViewModifier {
     @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
     func body(content: Content) -> some View {
         let fitted = DYVideoFit.contentSize(container: viewport, videoAspect: videoAspect, fillWidth: fills)
-        let centered = chromeModeRaw == DDChromeMode.conceptRail.rawValue
+        let centered = DDChromeMode.isConceptRail(chromeModeRaw)
         content.offset(x: DYDuoMetrics.closedPortraitVideoOffset(viewport: viewport, videoAspect: videoAspect,
                                                                  fills: fills, isDuo: DYDuoMetrics.isDuoHardware, isClosed: hingeClosed),
                        y: raisesFit && !centered ? DYVideoFit.fitVerticalBias(viewport: viewport, fitted: fitted,

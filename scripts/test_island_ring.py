@@ -19,7 +19,7 @@ check("window.convert(rect, from: screen.fixedCoordinateSpace)" in ring, "横屏
 check("DYRainbowCapsuleView()" in ring and "v.setStyle(width:" in ring, "跟导航胶囊同一种彩虹")
 check("if r.width > r.height {" in chrome, "横胶囊路径（灵动岛）")
 check("guard islandRing, immersiveOn, !overlayOpen" in feed and "if showsIslandRing {" in feed, "只在播放时画（直播、暂停、盖着别的页面不画）")
-check("return DYImmersiveState.shared.on || (chromeMode == .conceptRail && hidesConceptNavForLandscape)" in feed, "沉浸模式，或概念模式横屏收起导航胶囊时画")
+check("return DYImmersiveState.shared.on || (chromeMode.isConceptRail && hidesConceptNavForLandscape)" in feed, "沉浸模式，或概念模式横屏收起导航胶囊时画")
 check("progressOnRail || DYImmersiveState.shared.on" in player, "沉浸模式下任何界面都推送进度")
 check("!currentIsLiveCard else { return false }" in feed and "?.live != nil" in feed, "推荐里刷到直播卡时收起")
 check('Toggle("灵动岛进度圈", isOn: $islandRing)' in settings, "设置里能关")

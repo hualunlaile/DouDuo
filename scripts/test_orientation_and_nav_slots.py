@@ -41,9 +41,9 @@ class OrientationLock(unittest.TestCase):
         self.assertIn("current.mask ?? physicalMask ?? systemDefault", LAND)
 
     def test_every_more_menu_has_it(self):
-        # 概念「更多」面板、经典更多面板、两个列表式菜单
-        self.assertEqual(FEED.count("id: DYOrientationLock.moreIdentifier"), 2)
-        self.assertEqual(FEED.count("DYOrientationLockMenu()"), 2)
+        # 所有「更多」都是概念同款对话框：概念 / 经典共用一份格子，概念视频页一份，默认 / 简洁 / 极简一份
+        self.assertEqual(FEED.count("id: DYOrientationLock.moreIdentifier"), 3)
+        self.assertEqual(FEED.count("DYOrientationLockMenu()"), 0)
 
 
 class NavSlots(unittest.TestCase):
@@ -80,7 +80,8 @@ class NavSlots(unittest.TestCase):
     def test_settings_entry(self):
         self.assertIn("DYConceptNavSlotsScreen()", SETTINGS)
         i = SETTINGS.index("DYConceptNavSlotsScreen()")
-        self.assertIn("conceptRail.rawValue", SETTINGS[i - 900:i])
+        self.assertLess(SETTINGS.index("if DDChromeMode.isConceptRail(chromeMode) {"), i)
+        self.assertLess(i, SETTINGS.index('header: { Text("胶囊") }'))
 
 
 if __name__ == "__main__":

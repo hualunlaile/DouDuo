@@ -32,10 +32,9 @@ enum DYVideoFit {
 
     static func showsLabeledControl(on surface: Surface) -> Bool {
         switch surface {
-        // 维护者定：默认/简洁/极简右侧按钮栏「收藏」下面已有铺满按钮，「更多」里不再重复；
-        // 只有经典模式（顶栏更多 + 长按面板）放这个开关
-        case .classicMore, .classicOptions: true
-        case .upstreamMore, .settings: false
+        // 默认/简洁/极简按钮栏的全屏（铺满）键已换成转发，铺满收进「更多」；经典照旧
+        case .classicMore, .classicOptions, .upstreamMore: true
+        case .settings: false
         }
     }
 

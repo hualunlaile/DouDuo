@@ -276,10 +276,14 @@ struct DYExpandableTitle: View {
     let foreground: Color
     let secondary: Color
     var hashtagNames: [String] = []
+    /// 「展开」紧跟在标题字后面（TikTok 概念版）；默认仍放在整行最右
+    var inlineToggle = false
     @Environment(\.dySearchHashtag) private var searchHashtag
     @State private var expanded = false
     @State private var fullHeight: CGFloat = 0
     @State private var visibleHeight: CGFloat = 0
+    /// 标题所在那一栏的宽度：「展开」紧跟标题时，标题最宽按它算（屏幕宽就跟着宽）
+    @State private var containerWidth: CGFloat = 0
     private var canExpand: Bool { expanded || fullHeight > visibleHeight + 1 }
 
     private var caption: AttributedString {
@@ -294,6 +298,68 @@ struct DYExpandableTitle: View {
     }
 
     var body: some View {
+        Group {
+            if inlineToggle { inlineBody } else { trailingBody }
+        }
+        .font(.subheadline)
+        .foregroundStyle(foreground)
+        .tint(foreground)
+        .environment(\.openURL, OpenURLAction { url in
+            guard let name = DYHashtag.searchName(from: url), let searchHashtag else { return .discarded }
+            searchHashtag(name)
+            return .handled
+        })
+        .onChange(of: text) { expanded = false }
+    }
+
+    private var toggleButton: some View {
+        Button(expanded ? "收起" : "展开") { withAnimation(.snappy) { expanded.toggle() } }
+            .font(.caption)
+            .foregroundStyle(secondary)
+            .fixedSize()
+            .buttonStyle(.plain)
+            // 点按区域上下左右各放大，按钮本身视觉大小不变
+            .padding(.vertical, 10).padding(.horizontal, 8)
+            .contentShape(Rectangle())
+            .padding(.vertical, -10).padding(.horizontal, -8)
+            .accessibilityIdentifier("douyin.description.toggle")
+    }
+
+    /// 「展开」贴着标题：收起时标题只占自己需要的宽度、截断处紧跟「展开」；标题最宽 inlineMaxWidth，
+    /// 不会因为一长串字把「展开」顶到屏幕另一头。展开后「收起」跟在全文最后一行下面。
+    private var inlineBody: some View {
+        let measured = Text(caption)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight = $0 }
+            .hidden().accessibilityHidden(true)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(caption)
+                    .lineLimit(expanded ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { visibleHeight = $0 }
+                    .background(alignment: .topLeading) { measured }
+                    .accessibilityIdentifier("douyin.description")
+                    .contentShape(Rectangle())
+                    .onTapGesture { if canExpand { withAnimation(.snappy) { expanded.toggle() } } }
+                if canExpand, !expanded { toggleButton }
+            }
+            if expanded { toggleButton }
+        }
+        .frame(maxWidth: Self.inlineMaxWidth(container: containerWidth), alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
+    }
+
+    /// 标题最宽多少：随所在那一栏的宽度自适应。手机竖屏整栏都给标题；
+    /// 宽屏（Duo 内屏、横屏）给到栏宽的 62%，既不会缩成一小截，「展开」也不会跑到屏幕另一头。
+    static func inlineMaxWidth(container: CGFloat) -> CGFloat {
+        guard container > 0 else { return .infinity }
+        return min(container, max(minInlineWidth, container * 0.62))
+    }
+    static let minInlineWidth: CGFloat = 300
+
+    private var trailingBody: some View {
         HStack(alignment: .bottom, spacing: 6) {
             Text(caption)
                 .lineLimit(expanded ? nil : 1)
@@ -310,30 +376,10 @@ struct DYExpandableTitle: View {
                 .contentShape(Rectangle())
                 .onTapGesture { if canExpand { withAnimation(.snappy) { expanded.toggle() } } }
             ZStack {
-                if canExpand {
-                    Button(expanded ? "收起" : "展开") { withAnimation(.snappy) { expanded.toggle() } }
-                        .font(.caption)
-                        .foregroundStyle(secondary)
-                        .fixedSize()
-                        .buttonStyle(.plain)
-                        // 点按区域上下左右各放大，按钮本身视觉大小不变
-                        .padding(.vertical, 10).padding(.horizontal, 8)
-                        .contentShape(Rectangle())
-                        .padding(.vertical, -10).padding(.horizontal, -8)
-                        .accessibilityIdentifier("douyin.description.toggle")
-                }
+                if canExpand { toggleButton }
             }
             .frame(width: 30)
         }
-        .font(.subheadline)
-        .foregroundStyle(foreground)
-        .tint(foreground)
-        .environment(\.openURL, OpenURLAction { url in
-            guard let name = DYHashtag.searchName(from: url), let searchHashtag else { return .discarded }
-            searchHashtag(name)
-            return .handled
-        })
-        .onChange(of: text) { expanded = false }
     }
 }
 

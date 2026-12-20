@@ -708,6 +708,13 @@ struct DYMessagesScreen: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
+    @AppStorage(DYConceptMetrics.capsuleLeftKey) private var capsuleLeftSetting = false
+    /// 设置「胶囊靠左」：信息 / 我的页的胶囊和内容留白跟着换边（TikTok 概念版不参与）
+    private var conceptCapsuleLeft: Bool { capsuleLeftSetting && chromeModeRaw == DDChromeMode.conceptRail.rawValue }
+    /// 设置「胶囊靠左」：简洁 / 极简的侧栏换到左边（概念模式另走 conceptCapsuleLeft）
+    private var simpleCapsuleLeft: Bool {
+        capsuleLeftSetting && (chromeModeRaw == DDChromeMode.rail.rawValue || chromeModeRaw == DDChromeMode.minimal.rawValue)
+    }
     let bridge: DouyinBridge
     var onClose: (() -> Void)? = nil
     /// 右侧栏底部「我的」：给了 mineContent 就在信息页里原地切换（不跳页）；只给 onMine 则交外层处理
@@ -1138,7 +1145,7 @@ struct DYMessagesScreen: View {
                 GeometryReader { safe in
                     // 全屏时一律放右边。分屏且系统竖栏在左（抖多在左半屏）时跟视频页一样进左边那一列
                     // 否则左边那一列空着成黑边、侧栏挤在中间
-                    let edge: HorizontalEdge = systemEdge == .leading && DYWindowSplit.isSplit ? .leading : .trailing
+                    let edge: HorizontalEdge = systemEdge == .leading && (DYWindowSplit.isSplit || simpleCapsuleLeft) ? .leading : .trailing
                     // 系统竖栏和侧栏同一边时，栏居中到那一列；不同边时离边 12
                     let column = systemEdge == edge ? (edge == .leading ? safe.safeAreaInsets.leading : safe.safeAreaInsets.trailing) : 0
                     // 跟视频页同一公式：有系统竖栏时栏居中在那一列（+光学微调）；没有时离边 12
@@ -1147,12 +1154,15 @@ struct DYMessagesScreen: View {
                     let reserve = max(0, Self.railWidth + outer * 2 - column)
                     // 概念：胶囊贴边（离边 6），内容区从屏幕物理右边算，只让出胶囊 + 边距，
                     // 系统竖栏那一列也拿来用；摄像头挖孔 / 横屏刘海另算，取大的
-                    let concept = conceptNav != nil && chromeModeRaw == DDChromeMode.conceptRail.rawValue && edge == .trailing
-                    let conceptReserve = Self.conceptTrailingReserve(safe, column: column)
+                    let concept = conceptNav != nil && DDChromeMode.isConceptRail(chromeModeRaw) && edge == .trailing
+                    let conceptReserve = conceptCapsuleLeft ? DYConceptMetrics.trailingReserve
+                                                            : Self.conceptTrailingReserve(safe, column: column)
                     ZStack(alignment: edge == .leading ? .leading : .trailing) {
                         messagePanes
-                            .padding(edge == .leading ? .leading : .trailing, concept ? conceptReserve : reserve)
-                            .ignoresSafeArea(.container, edges: concept ? .trailing : [])
+                            .padding(concept ? (conceptCapsuleLeft ? .leading : .trailing)
+                                             : (edge == .leading ? .leading : .trailing),
+                                     concept ? conceptReserve : reserve)
+                            .ignoresSafeArea(.container, edges: concept ? (conceptCapsuleLeft ? .leading : .trailing) : [])
                             .opacity(showingMine ? 0 : 1)
                             .allowsHitTesting(!showingMine)
                         if showingMine || mineMounted, let mineContent {
@@ -1319,7 +1329,7 @@ struct DYMessagesScreen: View {
     }
 
     @ViewBuilder private var messageRail: some View {
-        if conceptNav != nil && chromeModeRaw == DDChromeMode.conceptRail.rawValue {
+        if conceptNav != nil && DDChromeMode.isConceptRail(chromeModeRaw) {
             conceptMessageRail
         } else {
             classicMessageRail
@@ -1334,11 +1344,13 @@ struct DYMessagesScreen: View {
             let rows = showingMine ? 0 : (navigation.isChat ? 5 : 4)
             let hasBack = !showingMine && navigation.hasDetail
             // 返回键在分类胶囊上面：整列不能伸进右侧系统状态列（时间 / 信号圈），否则返回键被盖住点不到
-            let statusBottom: CGFloat = if #available(iOS 27.1, *) { Self.trailingStatusBottom(screen) } else { 0 }
+            let statusBottom: CGFloat = if #available(iOS 27.1, *) {
+                conceptCapsuleLeft ? 0 : Self.trailingStatusBottom(screen)
+            } else { 0 }
             let l = Self.conceptRailLayout(height: h, rows: rows, hasBack: hasBack, statusBottom: statusBottom,
                                            backGap: theme.media.actionGroupSpacing)
             let railHeight = DYConceptRailLayout.verticalPadding * 2 + l.rowHeight * CGFloat(rows) + l.spacing * CGFloat(max(0, rows - 1))
-            ZStack(alignment: .bottomTrailing) {
+            ZStack(alignment: conceptCapsuleLeft ? .bottomLeading : .bottomTrailing) {
                 VStack(spacing: theme.media.actionGroupSpacing) {
                     if !showingMine && navigation.hasDetail {
                         Button { backFromMessage() } label: {
@@ -1380,9 +1392,11 @@ struct DYMessagesScreen: View {
                     .frame(width: DYRailCapsule.columnWidth)
                     }
                 }
-                .padding(.trailing, DYConceptMetrics.edge - (DYRailCapsule.columnWidth - DYConceptMetrics.width) / 2)
+                .padding(conceptCapsuleLeft ? .leading : .trailing,
+                         DYConceptMetrics.edge - (DYRailCapsule.columnWidth - DYConceptMetrics.width) / 2)
                 .padding(.bottom, DYConceptMetrics.centeredRailBottom(screenHeight: h, railHeight: railHeight))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .frame(maxWidth: .infinity, maxHeight: .infinity,
+                       alignment: conceptCapsuleLeft ? .bottomLeading : .bottomTrailing)
                 .themeShadow(.mediaLabel)
                 if keyboardFrame == nil, let conceptNav {
                     conceptNav(showingMine, liveEntryBadge) { mine in
@@ -1496,7 +1510,7 @@ struct DYMessagesScreen: View {
         // 跟视频页右侧栏同一套避让：状态栏（时间/信号环）显示时是系统遮挡区，
         // 聊天页多一颗「更多」栏变高，返回键会顶进去被盖住。只量栏本身（不含 Spacer），
         // 被挡住就整列往下让，最多让进底部 92pt 留白；状态栏隐藏时不动。
-        .modifier(DYRailReservedNudge(railEdge: DYWindowSplit.isSplit ? .leading : .trailing, verticalSpace: 0...92, disabled: keyboardFrame != nil))
+        .modifier(DYRailReservedNudge(railEdge: (DYWindowSplit.isSplit || simpleCapsuleLeft) ? .leading : .trailing, verticalSpace: 0...92, disabled: keyboardFrame != nil))
         // 底部位置跟视频页一致：离底 92pt。
         // 键盘弹出时底部安全区（home 条那一段）消失，贴底排的栏会被顶上去一截 —— 补回来，栏就不动。
         .padding(.bottom, keyboardFrame == nil ? 92 : 92 - keyboardBottomInset)

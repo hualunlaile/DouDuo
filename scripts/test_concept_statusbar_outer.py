@@ -11,7 +11,7 @@ ok = all([
     "!DYPlaybackVisibility.shared.paused && DYDuoMetrics.isDuoHardware && hingeClosed" in feed,
     "statusBar.concept = raw == DDChromeMode.conceptRail.rawValue" not in (Path(__file__).resolve().parents[1] / "DouDuo" / "DouDuoApp.swift").read_text(),
     feed.count(".onChange(of: coverStatusHidden, initial: true) { _, on in DDStatusBarPolicy.shared.concept = on }") == 2,
-    "chromeMode == .conceptRail && DYDuoMetrics.isDuoHardware && hingeClosed && !outerStatusShown && (showMessages || showMine)" in feed,
+    "chromeMode.isConceptRail && DYDuoMetrics.isDuoHardware && hingeClosed && !outerStatusShown && (showMessages || showMine)" in feed,
     "conceptMode && DYDuoMetrics.isDuoHardware && hingeClosed && !outerStatusShown && (showMessages || showMine)" in feed,
     # 设置「外屏显示时间 / 电池」打开时外屏不藏
     "if hingeClosed && outerStatusShown { return false }" in feed,

@@ -42,13 +42,13 @@ assert "info(fg).opacity(chromeHidden ? 0 : 1)" in feed and "if !chromeHidden, !
 print("ok immersive only while playing")
 
 # 直播卡沉浸：「点击进入直播间」不藏，只藏左下信息；退出键按视频页按钮列占位，落在「更多」位
-body = re.search(r"VStack\(spacing: 14\) \{(.*?)\.padding\(\.bottom, max\(insets\.bottom, 12\) \+ 28\)", live, re.S).group(1)
+body = re.search(r"VStack\(spacing: 14\) \{(.*?)\.padding\(\.bottom, tiktokBar \? DYTikTokBar\.bottom\(insets\.bottom\) : max\(insets\.bottom, 12\) \+ 28\)", live, re.S).group(1)
 enter_at, info_at = body.index("enterButton"), body.index('"@" + live.owner')
 fade_at = body.index(".opacity(immersed ? 0 : 1)")
 assert enter_at < info_at < fade_at, "淡出只挂在左下信息上"
 assert body.count(".opacity(immersed ? 0 : 1)") == 1
 col = re.search(r"private var immersiveColumn: some View \{(.*?)\n    \}", live, re.S).group(1)
 assert "DYRailCapsule(slots: slots)" in col and ".hidden()" in col and "exitImmersiveButton" in col, "按钮列占位不显示，下面放退出键"
-assert col.count("DYRailSlot(") == 4 and "DYRailSlot.fit" in col and "rootRailTab == nil" in col, "占位按钮个数要跟视频页一致（无侧栏时多一个搜索）"
+assert col.count("DYRailSlot(") == 5 and "immersive.share" in col and "rootRailTab == nil" in col, "占位按钮个数要跟视频页一致（无侧栏时多一个搜索）"
 assert "DYDuoMetrics.actionRailHorizontalOffset(" in live and "vSize == .compact ? 8 : 56" in live, "无侧栏时照视频页按钮列定位"
 print("ok live card keeps enter button, exit aligned")

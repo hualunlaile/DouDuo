@@ -182,14 +182,15 @@ struct DYHiddenWhilePlaying: ViewModifier {
 }
 
 @available(iOS 27.1, *)
-struct DYClassicBottomBar<More: View>: View {
+struct DYClassicBottomBar: View {
     static var height: CGFloat { DYClassicBottomBarHeight }
     let tab: DYMainTab
     let unread: Int
     let immersive: Bool
     let onSelect: (DYMainTab) -> Void
     let onImmersive: () -> Void
-    @ViewBuilder let more: () -> More
+    /// 「更多」弹概念同款对话框（DYMoreBubble）
+    let moreItems: () -> [DYConceptMoreItem]
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
 
@@ -200,10 +201,7 @@ struct DYClassicBottomBar<More: View>: View {
         HStack(spacing: 0) {
             if !immersive {
                 item("首页", .home)
-                Menu { more() } label: { label("更多", selected: false) }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("douyin.more")
+                DYMoreBubbleButton(items: moreItems) { label("更多", selected: false) }
             }
             immersiveButton
             if !immersive {
@@ -542,17 +540,17 @@ struct DYAuthorFollowMark: View {
 }
 
 @available(iOS 27.1, *)
-struct DYClassicBottomBarHost<More: View>: View {
+struct DYClassicBottomBarHost: View {
     let tab: DYMainTab
     let unread: Int
     let immersive: Bool
     let onSelect: (DYMainTab) -> Void
     let onImmersive: () -> Void
-    @ViewBuilder let more: () -> More
+    let moreItems: () -> [DYConceptMoreItem]
     var body: some View {
         GeometryReader { g in
             DYClassicBottomBar(tab: tab, unread: unread, immersive: immersive, onSelect: onSelect,
-                               onImmersive: onImmersive, more: more)
+                               onImmersive: onImmersive, moreItems: moreItems)
                 .padding(.leading, g.safeAreaInsets.leading)
                 .frame(width: g.size.width + g.safeAreaInsets.leading + g.safeAreaInsets.trailing)
                 .offset(x: -g.safeAreaInsets.leading)

@@ -36,5 +36,5 @@ check(".ddConceptRailBackground()" in col and ".ddMediaGlassCapsule()" not in co
 check(".ddConceptRailBackground()" in live, "直播频道按钮列跟开关走")
 check("DYRailCapsule(slots: liveChannelSlots, concept: true)" in feed and "if concept { content.ddConceptRailBackground() }" in cap, "直播列表按钮列跟开关走，其它模式不变")
 duo = (R / "DouyinDuoLayout.swift").read_text()
-check("let centered = chromeModeRaw == DDChromeMode.conceptRail.rawValue" in duo and "raisesFit && !centered ?" in duo, "概念模式完整画面上下居中，跟按钮列对齐")
+check("let centered = DDChromeMode.isConceptRail(chromeModeRaw)" in duo and "raisesFit && !centered ?" in duo, "概念模式完整画面上下居中，跟按钮列对齐")
 sys.exit(1 if fails else 0)

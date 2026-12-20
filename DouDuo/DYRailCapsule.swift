@@ -9,12 +9,14 @@ struct DYRailSlot {
     var label: String? = nil
     var reservesText = false
     var iconScale: CGFloat = 1
+    /// 要把自己在屏幕上的位置报出去的格子（转发：对话框尖角指着它）
+    var onFrame: ((CGRect) -> Void)? = nil
     let action: () -> Void
 
     init(id: String, icon: String, text: String = "", tint: Color, label: String? = nil, reservesText: Bool = false,
-         iconScale: CGFloat = 1, action: @escaping () -> Void) {
+         iconScale: CGFloat = 1, onFrame: ((CGRect) -> Void)? = nil, action: @escaping () -> Void) {
         self.id = id; glyph = .symbol(icon); self.text = text; self.tint = tint; self.label = label
-        self.reservesText = reservesText; self.iconScale = iconScale; self.action = action
+        self.reservesText = reservesText; self.iconScale = iconScale; self.onFrame = onFrame; self.action = action
     }
     init(id: String, glyph: Glyph, text: String = "", tint: Color, label: String? = nil, action: @escaping () -> Void) {
         self.id = id; self.glyph = glyph; self.text = text; self.tint = tint; self.label = label; self.action = action
@@ -83,9 +85,19 @@ struct DYRailCapsule: View {
         .accessibilityIdentifier(slot.id)
         if let boost {
             button.modifier(DYHoldBoost(control: boost)).modifier(DYRailSlotLabel(label: slot.label))
+                .modifier(DYRailSlotFrame(onFrame: slot.onFrame))
         } else {
-            button.modifier(DYRailSlotLabel(label: slot.label))
+            button.modifier(DYRailSlotLabel(label: slot.label)).modifier(DYRailSlotFrame(onFrame: slot.onFrame))
         }
+    }
+}
+
+private struct DYRailSlotFrame: ViewModifier {
+    let onFrame: ((CGRect) -> Void)?
+    func body(content: Content) -> some View {
+        if let onFrame {
+            content.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onFrame($0) }
+        } else { content }
     }
 }
 
@@ -112,19 +124,17 @@ struct DYRailMoreLabel: View {
     }
 }
 
-struct DYRailColumn<MoreMenu: View>: View {
+/// 按钮胶囊 + 下面一颗「更多」：更多弹概念同款对话框（DYMoreBubble）
+struct DYRailColumn: View {
     let slots: [DYRailSlot]
     let tint: Color
     let moreID: String
-    @ViewBuilder let more: () -> MoreMenu
+    let more: () -> [DYConceptMoreItem]
     @Environment(\.appTheme) private var theme
     var body: some View {
         VStack(spacing: theme.media.actionGroupSpacing) {
             DYRailCapsule(slots: slots)
-            Menu { more() } label: { DYRailMoreLabel(tint: tint) }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .accessibilityIdentifier(moreID)
+            DYMoreBubbleButton(id: moreID, items: more) { DYRailMoreLabel(tint: tint) }
         }
         .themeShadow(.mediaLabel)
     }
