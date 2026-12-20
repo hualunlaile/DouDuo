@@ -297,11 +297,25 @@ struct DYIMMessageBaseline {
 
 enum DYIMError: LocalizedError {
     case noLogin, badResponse(String), rejected(String), unconfirmed
+    /// 本地所有 Cookie 罐均无有效 sessionid（本地同步/未加载问题）
+    case noLocalCookie(String)
+    /// 服务端明确拒绝该 session（带真实状态码、消息与通道），需要退出重登
+    case sessionRejected(code: Int, msg: String, via: String)
     /// 服务端对这次发送回了 `{"decision":"KICK"}`：之后这份登录会被作废（所有请求回 unexepcted session length）
     case sessionKicked
+
+    var isAuthFatal: Bool {
+        switch self {
+        case .sessionRejected, .sessionKicked: true
+        default: false
+        }
+    }
+
     var errorDescription: String? {
         switch self {
         case .noLogin: "未登录抖音"
+        case .noLocalCookie(let diag): "本地未同步登录态(\(diag))，请打开抖音页刷新"
+        case .sessionRejected(let code, let msg, let via): "私信会话已失效[\(code):\(msg)/\(via)]，请在设置退出重登"
         case .badResponse(let s): "私信接口返回异常（\(s)）"
         case .rejected(let s): "抖音没有接受这条消息（\(s)）"
         case .unconfirmed: "发送结果未确认，请先查看聊天记录"
@@ -570,17 +584,31 @@ final class DYNativeIM {
         let msg = String((top.string(4) ?? "").prefix(60)).filter { $0.isASCII }
         DYLiveModel.log("DDNATIVEIM cmd=\(cmd.rawValue) via=page status=\(status) msg=\(msg)")
         if status != 0 {
-            if msg.lowercased().contains("session") { throw DYIMError.noLogin }
+            let lower = msg.lowercased()
+            if lower.contains("session") || lower.contains("not login") || lower.contains("unlogin") {
+                throw DYIMError.sessionRejected(code: Int(status), msg: msg, via: "xhr")
+            }
             throw DYIMError.rejected("\(status) \(msg)")
         }
         if let uid = top.int(13), uid > 0 { selfUID = uid }
         return top.sub(6)?.sub(cmd.bodyField) ?? [:]
     }
 
-    /// 发一条命令。网络错误原样抛出（调用方据此区分「肯定没发」和「可能发了」）。
-    private func call(_ cmd: Cmd, _ payload: Data, identity: (token: String, deviceID: String)? = nil) async throws -> DYPB.Fields {
-        let ck = await DYNativeCookies.load()
-        guard !(ck.map["sessionid"] ?? "").isEmpty else { throw DYIMError.noLogin }
+    private static func isReadOnly(_ cmd: Cmd) -> Bool {
+        cmd == .initSync || cmd == .messages || cmd == .info || cmd == .strangerList
+    }
+
+    private func hasLiveDouyinWeb() -> Bool {
+        let candidates = [DouyinWeb.chatWeb, DouyinBridge.primary?.web].compactMap { $0 }
+        return candidates.contains { web in
+            guard let host = web.url?.host?.lowercased() else { return false }
+            return host == "douyin.com" || host.hasSuffix(".douyin.com")
+        }
+    }
+
+    private func callURLSession(_ cmd: Cmd, _ payload: Data, snap: DYNativeCookies.Snapshot,
+                                identity: (token: String, deviceID: String)?) async throws -> DYPB.Fields {
+        let ck = (header: snap.header, map: snap.map)
         let path = Self.paths[cmd]!
         var urlString = Self.host + path
         var r: URLRequest
@@ -623,6 +651,7 @@ final class DYNativeIM {
         let t0 = Date()
         let (data, resp) = try await DYNative.session.data(for: r)
         let http = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        if http == 200, Self.isKickDecision(data) { throw DYIMError.sessionKicked }
         guard http == 200, let top = DYPB.decode(data) else {
             DYLiveModel.log("DDNATIVEIM cmd=\(cmd.rawValue) http=\(http) undecodable bytes=\(data.count) ctype=\((resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? "-")")
             throw DYIMError.badResponse("HTTP \(http)")
@@ -631,15 +660,66 @@ final class DYNativeIM {
         let msg = top.string(4) ?? ""
         let safeMsg = String(msg.prefix(60)).filter { $0.isASCII }
         if cmd == .send { DYLiveModel.log("DDNATIVEIM send-top shape=\(DYPB.shape(data))") }
-        DYLiveModel.log("DDNATIVEIM cmd=\(cmd.rawValue) status=\(status) msg=\(safeMsg) ms=\(Int(Date().timeIntervalSince(t0) * 1000))")
+        DYLiveModel.log("DDNATIVEIM cmd=\(cmd.rawValue) via=\(snap.source.rawValue) status=\(status) msg=\(safeMsg) ms=\(Int(Date().timeIntervalSince(t0) * 1000))")
         if status != 0 {
-            // 服务器明确答复了错误 = 这次没发出去
-            if msg.lowercased().contains("session") { throw DYIMError.noLogin }
+            let lower = msg.lowercased()
+            if lower.contains("session") || lower.contains("not login") || lower.contains("unlogin") {
+                throw DYIMError.sessionRejected(code: Int(status), msg: safeMsg, via: snap.source.rawValue)
+            }
             throw DYIMError.rejected("\(status) \(safeMsg)")
         }
         if let uid = top.int(13), uid > 0 { selfUID = uid }
         guard let inner = top.sub(6)?.sub(cmd.bodyField) else { return [:] }
         return inner
+    }
+
+    /// 发一条命令（三级自愈：主快照 → 强刷 WebKit Cookie 绕过失效原生罐 → 只读命令回退 WebView XHR 浏览器栈）。
+    private func call(_ cmd: Cmd, _ payload: Data, identity: (token: String, deviceID: String)? = nil) async throws -> DYPB.Fields {
+        let snap1 = await DYNativeCookies.loadSnapshot()
+        var lastSessionErr: DYIMError?
+
+        if !(snap1.map["sessionid"] ?? "").isEmpty {
+            do {
+                return try await callURLSession(cmd, payload, snap: snap1, identity: identity)
+            } catch let err as DYIMError {
+                if case .sessionRejected = err {
+                    lastSessionErr = err
+                    if snap1.source == .jar {
+                        DYNativeCookies.markJarSessionRejected(snap1.map["sessionid"])
+                    }
+                } else {
+                    throw err
+                }
+            }
+        }
+
+        // Stage 2: 绕过 Jar 与缓存，强制直读最新 WKWebsiteDataStore 重试一次（跨罐时剥离旧 identity）
+        let snap2 = await DYNativeCookies.loadWebOnly(forceRefresh: true)
+        let wkSid = snap2.map["sessionid"] ?? ""
+        if !wkSid.isEmpty && (snap1.source == .jar || wkSid != (snap1.map["sessionid"] ?? "") || lastSessionErr == nil) {
+            let safeIdentity = snap1.source == .jar ? nil : identity
+            do {
+                return try await callURLSession(cmd, payload, snap: snap2, identity: safeIdentity)
+            } catch let err as DYIMError {
+                if case .sessionRejected = err { lastSessionErr = err } else { throw err }
+            }
+        }
+
+        // Stage 3: 只读拉取命令回退到真 WebView XHR (withCredentials=true)，严禁对写命令跨栈重发
+        if Self.isReadOnly(cmd), hasLiveDouyinWeb() {
+            do {
+                return try await sendViaPage(cmd, payload, identity: nil)
+            } catch let err as DYIMError {
+                if case .sessionRejected = err { throw err }
+                if let lastSessionErr { throw lastSessionErr }
+                throw err
+            }
+        }
+
+        if let lastSessionErr { throw lastSessionErr }
+        let jarFlag = (DYCookieJar.shared.value("sessionid") ?? "").isEmpty ? 0 : 1
+        let sidTTFlag = (snap2.map["sid_tt"] ?? "").isEmpty ? 0 : 1
+        throw DYIMError.noLocalCookie("jar=\(jarFlag),wk=0,sid_tt=\(sidTTFlag)")
     }
 
     nonisolated private static func conversation(_ raw: Data) -> DYIMConversation? {

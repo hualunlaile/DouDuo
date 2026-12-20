@@ -163,7 +163,7 @@ jobs:
                       "type": "1",
                       "version": ver,
                       "versionDate": now,
-                      "versionDescription": f"DouDuo {ver}（融合官方 v3.1.0 + 自编译优化版）\n\n融合官方 v3.1.0\n- 新增「TikTok 概念版」、胶囊靠左、导航胶囊颜色、全模式「弹」弹幕按钮与评论面板防遮挡修复\n\n修复\n- 聊天输入框：修复重登清 WebView 后未主动建连、DOM 点击未验收、深层会话未翻页及点击重试不重载导致永久「输入框没连上，点此重试」，并修复 syncBlockJS 原生 toString 伪装\n- 自动续火花：修复冷启动/回前台/手动「立即续一次」selfUID==0 死锁、多目标全局退避连坐、离屏 WebView 节流与 500ms 误判\n- 登录守护与优化：三重同步拦截 /passport/web/logout、Keychain 非空未过期校验，并保留 11 处边界修复与热路径提速",
+                      "versionDescription": f"DouDuo {ver}（融合官方 v3.1.0 + 自编译优化版）\n\n修复\n- 私信与续火花「list 未登录抖音」：修复原生 DYCookieJar 旧票据压盖 WebKit 新登录、过期/空墓碑 Cookie 覆盖与 sessionid_ss 不对齐；原生 IM 拉取新增三级自愈（强刷 WebKit → 只读回退 WebView XHR），服务端明确失效时精确报码并熔断盲目重试\n- 自动续火花体验：勾选新好友后 1 秒防抖自动补发；后台发信页新增 React Fiber ID + 唯一标题 DOM 兜底\n- 保留 v3.1.1 聊天输入框连接/重试修复、官方 v3.1.0 全部特性（TikTok 概念版、胶囊靠左等）与核心性能优化",
                       "subtitle": "原生 SwiftUI 第三方抖音客户端（自编译优化版）",
                       "localizedDescription": "抖多个人自编译优化版（未签名 IPA），原生 SwiftUI，适配折叠屏、iPad 与普通 iPhone。",
                       "lock": "0",

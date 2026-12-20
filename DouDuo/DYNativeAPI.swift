@@ -137,28 +137,84 @@ enum DYNative {
 /// 从 App 共享的 WebKit cookie 里取抖音登录态（与网页、签名页同一份）
 @MainActor
 enum DYNativeCookies {
-    private static var cached: (at: Date, header: String, map: [String: String])?
+    enum Source: String { case jar, webkit }
+    struct Snapshot {
+        let header: String
+        let map: [String: String]
+        let source: Source
+    }
 
-    static func invalidate() { cached = nil }
+    private static var cachedWK: (at: Date, header: String, map: [String: String])?
+    /// 记录已被 imapi 明确判死的 DYCookieJar sessionid，防止 hasTicket 永久锁死旧罐
+    private static var rejectedJarSessionID: String?
+
+    static func invalidate() { cachedWK = nil }
+
+    static func markJarSessionRejected(_ sid: String?) {
+        guard let sid, !sid.isEmpty else { return }
+        rejectedJarSessionID = sid
+        cachedWK = nil
+    }
+
+    private static func isValidValue(_ v: String) -> Bool {
+        let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !t.isEmpty && t.lowercased() != "deleted" && t.lowercased() != "null"
+    }
+
+    /// 仅从 WKWebsiteDataStore 提取鲜活、非空、未过期、覆盖 imapi 域的 Cookie
+    static func loadWebOnly(maxAge: TimeInterval = 20, forceRefresh: Bool = false) async -> Snapshot {
+        if !forceRefresh, let c = cachedWK, Date().timeIntervalSince(c.at) < maxAge {
+            return Snapshot(header: c.header, map: c.map, source: .webkit)
+        }
+        let now = Date()
+        let all = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
+        // 过滤已过期与空墓碑值（防止 Max-Age=0 或退登留下的空 sessionid 覆盖有效值）
+        let live = all.filter { c in
+            if let exp = c.expiresDate, exp <= now { return false }
+            return isValidValue(c.value)
+        }
+        var map: [String: String] = [:]
+        // 优先级从低到高：www -> 根域 .douyin.com -> imapi 专属域
+        for c in live where c.domain == "www.douyin.com" { map[c.name] = c.value }
+        for c in live where c.domain == ".douyin.com" || c.domain == "douyin.com" { map[c.name] = c.value }
+        for c in live where c.domain == ".imapi.douyin.com" || c.domain == "imapi.douyin.com" { map[c.name] = c.value }
+        // 对齐 loggedIn() 与 call()：只有 sessionid_ss 时自动回填 sessionid
+        if (map["sessionid"] ?? "").isEmpty, let ss = map["sessionid_ss"], !ss.isEmpty {
+            map["sessionid"] = ss
+        }
+        let header = map.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: "; ")
+        cachedWK = (now, header, map)
+        return Snapshot(header: header, map: map, source: .webkit)
+    }
+
+    static func loadSnapshot(maxAge: TimeInterval = 20) async -> Snapshot {
+        let wk = await loadWebOnly(maxAge: maxAge)
+        let wkSid = wk.map["sessionid"] ?? ""
+        let jarSid = DYCookieJar.shared.value("sessionid") ?? DYCookieJar.shared.value("sessionid_ss") ?? ""
+        let jarUsable = DYNativeTicket.hasTicket && isValidValue(jarSid) && jarSid != rejectedJarSessionID
+
+        // 1. WebKit 已有鲜活且与旧罐不同的 sessionid（用户在网页侧重登/轮换过）：优先信 WebKit
+        if !wkSid.isEmpty && (!jarUsable || wkSid != jarSid) {
+            return wk
+        }
+        // 2. 同 sessionid 或 WebKit 为空时使用原生罐，并合并 WebKit 鲜活风控 Cookie
+        if jarUsable {
+            var merged = wk.map
+            for (k, v) in DYCookieJar.shared.cookies where isValidValue(v) { merged[k] = v }
+            if (merged["sessionid"] ?? "").isEmpty { merged["sessionid"] = jarSid }
+            let header = merged.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: "; ")
+            return Snapshot(header: header, map: merged, source: .jar)
+        }
+        return wk
+    }
 
     static func load(maxAge: TimeInterval = 20) async -> (header: String, map: [String: String]) {
-        // 原生登录过的会话：cookie 在 App 自己的罐里（登录流程拿到的那份）
-        if DYNativeTicket.hasTicket, !(DYCookieJar.shared.value("sessionid") ?? "").isEmpty {
-            return (DYCookieJar.shared.header, DYCookieJar.shared.cookies)
-        }
-        if let c = cached, Date().timeIntervalSince(c.at) < maxAge { return (c.header, c.map) }
-        let all = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
-        var map: [String: String] = [:]
-        // www 与 .douyin.com 同名时以 .douyin.com 为准（登录态写在根域）
-        for c in all where c.domain == "www.douyin.com" { map[c.name] = c.value }
-        for c in all where c.domain == ".douyin.com" || c.domain == "douyin.com" { map[c.name] = c.value }
-        let header = map.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: "; ")
-        cached = (Date(), header, map)
-        return (header, map)
+        let s = await loadSnapshot(maxAge: maxAge)
+        return (s.header, s.map)
     }
 
     static func loggedIn() async -> Bool {
-        let m = await load().map
+        let m = await loadSnapshot().map
         return !(m["sessionid"] ?? m["sessionid_ss"] ?? "").isEmpty
     }
 }

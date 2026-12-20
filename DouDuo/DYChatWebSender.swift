@@ -38,7 +38,7 @@ enum DYChatWebSender {
             self.model = model
         }
 
-        func send(_ text: String, conversationID: String,
+        func send(_ text: String, conversationID: String, title: String = "",
                   confirm: (() async -> Bool)? = nil) async -> (outcome: Outcome, confirmed: Bool) {
             let t0 = Date()
             if !imReady {
@@ -49,7 +49,7 @@ enum DYChatWebSender {
                 }
             }
             let id = "conversation:" + conversationID
-            let outcome = await DYChatWebSender.runAfterReady(web, id: id, text: text)
+            let outcome = await DYChatWebSender.runAfterReady(web, id: id, title: title, text: text)
             DYLiveModel.log("DDCHATWEB send \(DYChatWebSender.label(outcome)) ms=\(Int(Date().timeIntervalSince(t0) * 1000))")
             if case .notSent = outcome { return (outcome, false) }
             guard let confirm else { return (outcome, false) }
@@ -87,19 +87,19 @@ enum DYChatWebSender {
     }
 
     /// 单条发送快捷入口（内部复用 withSession）
-    static func send(_ text: String, conversationID: String,
+    static func send(_ text: String, conversationID: String, title: String = "",
                      confirm: (() async -> Bool)? = nil) async -> (outcome: Outcome, confirmed: Bool) {
         var result: (Outcome, Bool) = (.notSent("session-error"), false)
         if let err = await withSession({ session in
-            result = await session.send(text, conversationID: conversationID, confirm: confirm)
+            result = await session.send(text, conversationID: conversationID, title: title, confirm: confirm)
         }) {
             return (.notSent(err), false)
         }
         return result
     }
 
-    private static func runAfterReady(_ web: WKWebView, id: String, text: String) async -> Outcome {
-        let opened = (try? await web.callAsyncJavaScript(openJS, arguments: ["id": id], contentWorld: .page)) as? String ?? "js-error"
+    private static func runAfterReady(_ web: WKWebView, id: String, title: String, text: String) async -> Outcome {
+        let opened = (try? await web.callAsyncJavaScript(openJS, arguments: ["id": id, "title": title], contentWorld: .page)) as? String ?? "js-error"
         guard opened == "ok" else { return .notSent("open-\(opened)") }
         let current: String
         do {
@@ -123,35 +123,95 @@ enum DYChatWebSender {
         }
     }
 
-    /// 经网页 IM 的会话仓库切到这条会话，不在首屏时自动滚动 / 触发 loadMore 最多翻 3 页，再等官方输入框出来
+    /// 优先经 conversationStore 切会话（支持自动翻页）；store 不可用或未命中时回退 React Fiber 精确 ID / 唯一精确标题 DOM 点击
     static let openJS = #"""
-    const store = window.conversationStore;
     const cid = id.startsWith('conversation:') ? id.slice('conversation:'.length) : id;
-    if (!store || typeof store.setCurConversation !== 'function') return 'no-store';
-    let conv = null;
-    let loadAttempts = 0;
-    for (let i = 0; i < 40 && !conv; i++) {
-      conv = store.conversationMap?.get?.(cid) || null;
-      if (!conv) {
-        if (i >= 6 && i % 6 === 0 && loadAttempts < 3) {
-          loadAttempts++;
-          try { store.loadMore?.(); } catch (e) {}
-          try { store.fetchConversations?.(); } catch (e) {}
-          try {
-            const item = document.querySelector('[data-e2e="conversation-item"]');
-            let sc = item?.parentElement;
-            while (sc && sc.scrollHeight <= sc.clientHeight + 20) sc = sc.parentElement;
-            if (sc) sc.scrollTop = sc.scrollHeight;
-          } catch (e) {}
+    const editorSel = '[class*="messageMsgInputinputRow"] [contenteditable]:not([contenteditable="false"])';
+    const findEditor = () => {
+      const p = document.querySelector(editorSel);
+      if (p && p.isConnected) return p;
+      for (const el of document.querySelectorAll('[contenteditable]:not([contenteditable="false"])')) {
+        if (el.isConnected && el.offsetWidth > 0 && el.offsetHeight > 0) return el;
+      }
+      return null;
+    };
+    const waitEditor = async (ms) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        if (findEditor()) return true;
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return !!findEditor();
+    };
+    const fireClick = (el) => {
+      el.scrollIntoView?.({ block: 'nearest' });
+      const opts = { bubbles: true, cancelable: true, view: window, buttons: 1 };
+      for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+        const Ctor = type.startsWith('pointer') && window.PointerEvent ? PointerEvent : MouseEvent;
+        el.dispatchEvent(new Ctor(type, opts));
+      }
+    };
+    const matchFiber = (el) => {
+      const fk = Object.keys(el).find(k => k.startsWith('__reactFiber') || k.startsWith('__reactProps'));
+      if (!fk) return false;
+      let cur = el[fk], d = 0;
+      while (cur && d < 8) {
+        const p = cur.memoizedProps || cur.pendingProps || cur;
+        const c = p?.conversation || p?.item || p?.data || p;
+        const foundId = String(c?.conversationId || c?.id || c?.shortId || '');
+        if (foundId && foundId === cid) return true;
+        cur = cur.return; d++;
+      }
+      return false;
+    };
+
+    let switched = false;
+    const store = window.conversationStore;
+    if (store && typeof store.setCurConversation === 'function') {
+      let conv = null, loadAttempts = 0;
+      for (let i = 0; i < 24 && !conv; i++) {
+        conv = store.conversationMap?.get?.(cid) || store.strangerConversationMap?.get?.(cid) || null;
+        if (!conv) {
+          if (i >= 6 && i % 6 === 0 && loadAttempts < 3) {
+            loadAttempts++;
+            try { store.loadMore?.(); } catch (e) {}
+            try { store.fetchConversations?.(); } catch (e) {}
+            try {
+              const item = document.querySelector('[data-e2e="conversation-item"]');
+              let sc = item?.parentElement;
+              while (sc && sc.scrollHeight <= sc.clientHeight + 20) sc = sc.parentElement;
+              if (sc) sc.scrollTop = sc.scrollHeight;
+            } catch (e) {}
+          }
+          await new Promise(r => setTimeout(r, 250));
         }
-        await new Promise(r => setTimeout(r, 250));
+      }
+      if (conv) {
+        store.setCurConversation(conv, 'click_conversation');
+        switched = await waitEditor(3000);
       }
     }
-    if (!conv) return 'not-in-list';
-    store.setCurConversation(conv, 'click_conversation');
-    const sel = '[class*="messageMsgInputinputRow"] [contenteditable]';
-    for (let i = 0; i < 60 && !document.querySelector(sel); i++) await new Promise(r => setTimeout(r, 100));
-    if (!document.querySelector(sel)) return 'no-editor';
+
+    if (!switched) {
+      const rows = Array.from(document.querySelectorAll('[data-e2e="conversation-item"], [role="listitem"]'))
+        .filter(el => el.offsetParent !== null);
+      let targetRow = rows.find(r => (r.getAttribute('data-conversation-id') || r.getAttribute('data-id')) === cid || matchFiber(r)) || null;
+      if (!targetRow) {
+        const want = String(title || '').trim();
+        if (want) {
+          const exact = rows.filter(r => Array.from(r.querySelectorAll('span, div, p'))
+            .filter(n => n.children.length === 0)
+            .some(n => (n.textContent || '').trim() === want));
+          if (exact.length === 1) targetRow = exact[0];
+          else if (exact.length > 1) return 'ambiguous-title';
+        }
+      }
+      if (!targetRow) return store ? 'not-in-list' : 'no-store';
+      fireClick(targetRow);
+      switched = await waitEditor(4000);
+    }
+
+    if (!switched) return 'no-editor';
     window.__ddNativeChatID = id;
     return 'ok';
     """#

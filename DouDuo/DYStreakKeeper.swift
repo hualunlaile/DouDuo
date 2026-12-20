@@ -74,6 +74,9 @@ final class DYStreakKeeper: ObservableObject {
     private var retryTask: Task<Void, Never>?
     /// 登录态恢复 / 登录完成后的防抖触发任务。
     private var authTriggerTask: Task<Void, Never>?
+    /// 勾选新目标后的 1 秒防抖补发任务 + 正在跑批次时的尾随补跑标志。
+    private var selectCatchUpTask: Task<Void, Never>?
+    private var needsCatchUpPass = false
     /// 按 `conversationID` 隔离的退避表；跨天（`rollover()`）或手动「立即续一次」清空。
     private var backoffs: [String: TargetBackoff] = [:]
     private var day = ""
@@ -116,8 +119,9 @@ final class DYStreakKeeper: ObservableObject {
         targets.contains { $0.id == conversationID }
     }
 
-    /// 点同一个＝取消，点别的＝加入。多选：对选中的多个会话都自动续火花。
+    /// 点同一个＝取消，点别的＝加入。多选：对选中的多个会话都自动续火花；开关开着时新增目标防抖 1 秒立即补发一次。
     func select(_ choice: DYStreakTarget) {
+        let wasSelected = isSelected(choice.id)
         if let idx = targets.firstIndex(where: { $0.id == choice.id }) {
             let removed = targets.remove(at: idx)
             backoffs.removeValue(forKey: removed.id)
@@ -130,6 +134,22 @@ final class DYStreakKeeper: ObservableObject {
             defaults.removeObject(forKey: Keys.targets)
         }
         scheduleNextRun()
+        if enabled, !wasSelected, isSelected(choice.id), !hasSucceeded(choice.id) {
+            scheduleImmediateCatchUp()
+        }
+    }
+
+    private func scheduleImmediateCatchUp() {
+        selectCatchUpTask?.cancel()
+        selectCatchUpTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self, self.enabled else { return }
+            if self.running {
+                self.needsCatchUpPass = true
+                return
+            }
+            await self.tick(reason: "target-added")
+        }
     }
 
     /// 会话候选：优先现拉私信列表（不依赖「信息页打开过」），失败再退本地缓存。
@@ -267,12 +287,24 @@ final class DYStreakKeeper: ObservableObject {
         guard !body.isEmpty else { lastResult = "先填要发的内容"; return }
 
         running = true
-        defer { running = false }
+        defer {
+            running = false
+            if needsCatchUpPass && enabled {
+                needsCatchUpPass = false
+                scheduleImmediateCatchUp()
+            }
+        }
 
         // 先拉一次会话列表，由服务端响应自动填充 DYNativeIM.shared.selfUID（彻底消除冷启动 selfUID==0 死锁）
         let byID: [String: DYIMConversation]
         do {
             byID = try await prepareConversations()
+        } catch let imErr as DYIMError where imErr.isAuthFatal {
+            // 经过 WebKit 强刷与 WebView XHR 兜底仍被服务端明确拒绝：停止 30s 盲目重试，明确提示退出重登
+            DYLiveModel.log("DDSTREAK reason=auth-fatal stage=prepare why=\(imErr.localizedDescription)")
+            lastResult = imErr.localizedDescription
+            retryTask?.cancel(); retryTask = nil
+            return
         } catch {
             DYLiveModel.log("DDSTREAK reason=fail stage=prepare why=\(error.localizedDescription)")
             for t in targets where !hasSucceeded(t.id) {
@@ -359,7 +391,7 @@ final class DYStreakKeeper: ObservableObject {
                     DYLiveModel.log("DDSTREAK reason=begin conv=\(conv) why=\(reason) len=\(body.count)")
                     let sentAt = UInt64(Date().timeIntervalSince1970 * 1000)
                     var state: DYIMDelivery = .missing
-                    let (outcome, _) = await session.send(body, conversationID: item.conversation.id) {
+                    let (outcome, _) = await session.send(body, conversationID: item.conversation.id, title: item.target.name) {
                         state = await DYNativeIM.shared.deliveryState(item.conversation, clientID: "", text: body,
                                                                       since: sentAt, baseline: item.baseline, attempts: 12)
                         return state == .delivered

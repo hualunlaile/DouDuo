@@ -38,7 +38,11 @@ enum DYNativeConversationSync {
         let all: [DYIMConversation]
         do { all = try await DYNativeIM.shared.loadConversations(maxPages: 10) } catch {
             DYLiveModel.log("DDNATIVECHAT list fail \(error.localizedDescription)")
+            if let imErr = error as? DYIMError, imErr.isAuthFatal {
+                return .init(status: imErr.localizedDescription)
+            }
             if case DYIMError.noLogin = error { return .init(status: "私信需要登录，请使用网页版 / 登录") }
+            if case DYIMError.noLocalCookie = error { return .init(status: error.localizedDescription) }
             return .init(rows: cache.snapshot.conversations, status: cache.snapshot.conversations.isEmpty ? "私信加载失败，请稍后重试" : nil)
         }
         lastFull = Date()

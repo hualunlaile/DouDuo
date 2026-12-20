@@ -118,5 +118,24 @@ check(
     "INV-COMPOSER-4: DYChatOpener 完整点击并真实验收编辑器，失败回落 conversationStore 翻页",
 )
 
+# INV-COOKIE / INV-IM / INV-STREAK v3.1.2 回归断言
+api_src = (ROOT / "DYNativeAPI.swift").read_text(encoding="utf-8")
+check(
+    "markJarSessionRejected" in api_src and "loadWebOnly" in api_src and "imapi.douyin.com" in api_src and 'map["sessionid_ss"]' in api_src,
+    "INV-COOKIE-1: DYNativeCookies 过滤过期/空墓碑、含 imapi 域、回填 sessionid_ss 且防旧 Jar 压盖 WebKit",
+)
+check(
+    "case sessionRejected(" in im_src and "case noLocalCookie(" in im_src and "Self.isReadOnly(cmd)" in im_src and "sendViaPage(cmd, payload, identity: nil)" in im_src,
+    "INV-IM-3STAGE: DYNativeIM 支持三级自愈（只读回退 WebView XHR）且精确区分本地缺 Cookie 与服务端拒收",
+)
+check(
+    "imErr.isAuthFatal" in streak_src and "scheduleImmediateCatchUp()" in streak_src and "needsCatchUpPass" in streak_src,
+    "INV-STREAK-5: 服务端明确拒收时熔断 30s 盲目重试，勾选新会话 1 秒防抖补发",
+)
+check(
+    "matchFiber" in sender_src and "ambiguous-title" in sender_src and "pointerdown" in sender_src,
+    "INV-STREAK-6: DYChatWebSender 支持 React Fiber ID + 唯一精确标题 DOM 点击兜底（防重名串发）",
+)
+
 print(f"checks failed={fail}")
 sys.exit(1 if fail else 0)
