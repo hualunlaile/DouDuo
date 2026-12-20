@@ -39,6 +39,11 @@ final class DYChatComposerModel: ObservableObject {
         accountScope = scope
     }
 
+    /// 手动重试连接时清理上次取消残留的瞬态 working 锁，不丢弃用户已在输入框打了一半的草稿文本
+    func resetTransientLocks() {
+        working = false
+    }
+
     func disconnect() {
         if !conversationID.isEmpty, text != acknowledgedText || deliveryUncertain {
             drafts[conversationID] = (text, acknowledgedText, deliveryUncertain)

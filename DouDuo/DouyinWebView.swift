@@ -157,7 +157,13 @@ final class DouyinWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
     @Published var windowSize: CGSize = .zero
     @Published var canGoBack = false
     @Published var progress: Double = 0
-    weak var web: WKWebView?
+    /// 轻量版本号：仅通知 SwiftUI 容器（如 DYChatWebSurface）在 weak web 重建/置空时重新挂载，不改弱引用所有权
+    @Published private(set) var webRevision: UInt = 0
+    weak var web: WKWebView? {
+        didSet {
+            if oldValue !== web { webRevision &+= 1 }
+        }
+    }
     /// 网页 postMessage("ddMsg") 转给 App（如聊天页点分享视频 → 跳原生播放）
     var onAppMessage: ((String) -> Void)?
     /// 聊天页里点头像/昵称，抖音网页会整页跳 `/user/<sec_uid>`（网页版主页）。

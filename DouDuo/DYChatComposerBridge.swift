@@ -87,7 +87,8 @@ enum DYChatComposerBridge {
     const failure=code=>typeof isDraftWrite==='undefined'?null:code;
     if (window.__ddNativeChatID !== id) return failure('conversationChanged');
     const row = document.querySelector('[class*="messageMsgInputinputRow"]');
-    const element = row?.querySelector('[contenteditable]');
+    const element = row?.querySelector('[contenteditable]:not([contenteditable="false"])');
+    if (!element || !element.isConnected) return failure('editorUnavailable');
     let fiber = element?.[Object.keys(element).find(k=>k.startsWith('__reactFiber'))], editor;
     for (let i=0;fiber && i<8;i++,fiber=fiber.return) {
       if (fiber.memoizedProps?.editor) {editor=fiber.memoizedProps.editor;break;}

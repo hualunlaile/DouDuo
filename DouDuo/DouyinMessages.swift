@@ -337,7 +337,7 @@ final class DYMessageCache: ObservableObject {
             old?.removeFromSuperview()
             chatModel.web = nil
             retainedChatWeb = nil
-            if DYDMProbe.enabled { DYChatWebSession.shared.noteAccountReset() }
+            DYChatWebSession.shared.noteAccountReset()
             DYLiveModel.log("DDMSGSCOPE account changed → chat web reset")
         }
     }
@@ -756,6 +756,7 @@ struct DYMessagesScreen: View {
     @State private var composerAttach: Task<Void, Never>?
     /// 后台私信网页没接上输入框（会话 id）：显示「重试」而不是一直转圈
     @State private var composerAttachFailed: String?
+    @State private var composerAttachCode: String?
     /// 键盘在屏幕上的位置（没弹出时为 nil）与聊天窗格的位置：算键盘盖住聊天窗格多少。
     /// 系统自带的键盘避让在这里只让出一小截（真机 / 模拟器都是输入框和最后几条消息被键盘盖住），
     /// 所以按键盘的真实位置把没让够的部分补上。
@@ -965,7 +966,7 @@ struct DYMessagesScreen: View {
         .onChange(of: navigation.chatID) { _, id in
             if id == nil {
                 if !nativeChat.conversationID.isEmpty { markChatRead("conversation:" + nativeChat.conversationID, fallbackLast: nil) }
-                composer.disconnect(); nativeChat.close(); composerAttach?.cancel(); composerAttach = nil; composerAttachFailed = nil
+                composer.disconnect(); nativeChat.close(); composerAttach?.cancel(); composerAttach = nil; composerAttachFailed = nil; composerAttachCode = nil
             }
         }
         .onAppear {
@@ -1887,6 +1888,7 @@ struct DYMessagesScreen: View {
         chatPlaceholder = nil
         navigation.openChat(row.id, from: nil)
         composerAttachFailed = nil
+        composerAttachCode = nil
         composer.setAccountScope(cache.accountScope)
         composer.attachNative(id: row.id)
         composerAttach = Task { await attachComposer(row) }
@@ -1919,30 +1921,59 @@ struct DYMessagesScreen: View {
         Task { await DYChatOpener.reportRead(rowID, web: web) }
     }
 
-    /// 后台把私信网页切到这条会话并接上原生输入框；页面没准备好就重载一次私信页再试
-    private func attachComposer(_ row: DYConversationRow) async {
-        // 冷启动刚进信息页就点进聊天时 chatModel.web 可能尚未建好：先等网页实例就绪，避免静默 return 导致永久「输入框连接中…」
-        var web = chatModel.web
+    /// 强制重载 /chat 并以 250ms 步进探针等待 IM 水合就绪（快网 <1s 放行，上限 5s）
+    private func reloadChatAndWaitReady(web: WKWebView, rowID: String) async {
+        web.load(URLRequest(url: URL(string: "https://www.douyin.com/chat")!))
+        let deadline = Date().addingTimeInterval(5.0)
+        while Date() < deadline, !Task.isCancelled, navigation.chatID == rowID {
+            try? await Task.sleep(for: .milliseconds(250))
+            if !web.isLoading,
+               let ready = (try? await web.evaluateJavaScript(
+                   "(document.readyState==='complete' && (document.querySelectorAll('[data-e2e=\"conversation-item\"]').length>0 || (window.conversationStore?.conversationMap?.size||0)>0)) ? 1 : 0"
+               )) as? NSNumber, ready.intValue > 0 {
+                return
+            }
+        }
+    }
+
+    private func failAttach(_ rowID: String, code: String, forceRecover: Bool, web: WKWebView?) {
+        composerAttachFailed = rowID
+        composerAttachCode = code
+        DYLiveModel.log("DDNATIVECHAT attach fail code=\(code) cid=\(rowID.suffix(6)) force=\(forceRecover) url=\(web?.url?.absoluteString ?? "nil")")
+    }
+
+    /// 后台把私信网页切到这条会话并接上原生输入框；主动唤醒/建连，失败自动重载自愈，手动重试强制从源站刷新
+    private func attachComposer(_ row: DYConversationRow, forceRecover: Bool = false) async {
+        composer.setAccountScope(cache.accountScope)
+        if forceRecover {
+            composer.resetTransientLocks()
+        }
+        // 主动唤醒并确保后台 /chat WebView 存在（彻底消灭重登清 chatModel.web 后 6s 死等 no-web）
+        var web = DYChatWebSession.shared.ensureActiveWeb(for: chatModel)
         if web == nil {
-            for _ in 0..<40 {
+            for _ in 0..<20 {
                 guard !Task.isCancelled, navigation.chatID == row.id else { return }
-                if let readyWeb = chatModel.web { web = readyWeb; break }
+                if let readyWeb = DYChatWebSession.shared.ensureActiveWeb(for: chatModel) { web = readyWeb; break }
                 try? await Task.sleep(for: .milliseconds(150))
             }
         }
         guard !Task.isCancelled, navigation.chatID == row.id else { return }
         guard let web else {
-            composerAttachFailed = row.id
-            DYLiveModel.log("DDNATIVECHAT attach fail no-web")
+            failAttach(row.id, code: "E_NOWEB", forceRecover: forceRecover, web: nil)
             return
         }
         // 确保后台冻结的 requestAnimationFrame 已解冻，防止 React 编辑器迟迟不挂载
         _ = try? await web.evaluateJavaScript("if(window.__ddFrozen){window.__ddFrozen=false;document.getElementById('__dd_freeze')?.remove();const q=window.__ddRafQ||[];window.__ddRafQ=[];q.forEach(cb=>{try{window.__ddRAF(cb)}catch(e){}});} true")
         let started = Date()
+        // 手动重试：强制从源站重载 /chat 吃进最新登录 Cookie 并清掉卡死浮层
+        if forceRecover {
+            await reloadChatAndWaitReady(web: web, rowID: row.id)
+            guard !Task.isCancelled, navigation.chatID == row.id else { return }
+        }
         var result = await DYChatOpener.open(row, web: web)
-        if case .notReady = result, !Task.isCancelled, navigation.chatID == row.id {
+        if !forceRecover, (result == .notReady || result == .editorUnavailable || result == .notFound),
+           !Task.isCancelled, navigation.chatID == row.id {
             let diag = (try? await web.evaluateJavaScript(#"location.pathname + ' items=' + document.querySelectorAll('[data-e2e="conversation-item"]').length + ' store=' + (window.conversationStore ? (window.conversationStore.conversationMap?.size ?? -1) : 'none') + ' ready=' + document.readyState + ' title=' + document.title.slice(0,20) + ' txt=' + JSON.stringify((document.body?.innerText || '').slice(0,60)) + ' scripts=' + document.scripts.length + ' vmok=' + !!window.__VMOK__ + ' pcim=' + Object.keys(window).some(k => k.startsWith('@pc-im')) + ' frozen=' + !!window.__ddFrozen + ' w=' + innerWidth + 'x' + innerHeight"#)) as? String ?? "-"
-            // 私信程序为什么没起来：只记资源加载结果（地址路径、状态、大小）、cookie 名字（不含值）、页面报错
             let res = (try? await web.evaluateJavaScript(#"""
             JSON.stringify({
               res: performance.getEntriesByType('resource').filter(e => /pcim|vmok|imapi|im\/|social/.test(e.name)).slice(-25).map(e => {
@@ -1954,28 +1985,28 @@ struct DYMessagesScreen: View {
             })
             """#)) as? String ?? "-"
             DYLiveModel.log("DDNATIVECHAT webdiag \(res)")
-            // 后台私信网页长什么样：截一张存到本机 Documents（只在本机，供排查）
             if let img = try? await web.takeSnapshot(configuration: nil), let png = img.pngData() {
                 try? png.write(to: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("ddchatweb.png"))
             }
-            DYLiveModel.log("DDNATIVECHAT attach notReady \(diag) → reload chat page")
-            web.load(URLRequest(url: URL(string: "https://www.douyin.com/chat")!))
-            try? await Task.sleep(for: .seconds(3))
+            DYLiveModel.log("DDNATIVECHAT attach \(result) \(diag) → reload chat page")
+            await reloadChatAndWaitReady(web: web, rowID: row.id)
             guard !Task.isCancelled, navigation.chatID == row.id else { return }
             result = await DYChatOpener.open(row, web: web)
         }
         guard !Task.isCancelled, navigation.chatID == row.id else { return }
-        if case .opened = result {
-            composer.setAccountScope(cache.accountScope)
-            // React 编辑器可能在 mousedown 之后若干帧才挂上 Fiber.memoizedProps.editor：短轮询等待接通
+        switch result {
+        case .opened:
             for attempt in 0..<12 {
                 guard !Task.isCancelled, navigation.chatID == row.id else { return }
                 await composer.refresh(web: web, id: row.id)
-                if composer.isConnected(to: row.id) { break }
+                if composer.isConnected(to: row.id) {
+                    composerAttachFailed = nil
+                    composerAttachCode = nil
+                    break
+                }
                 if attempt < 11 { try? await Task.sleep(for: .milliseconds(200)) }
             }
             #if DEBUG
-            // 回归：DOUDUO_CHATSEND=<文字> → 进会话后填进原生输入框并走正常发送（同手点「发送」）
             if let t = ProcessInfo.processInfo.environment["DOUDUO_CHATSEND"], !t.isEmpty, !Self.debugSent {
                 Self.debugSent = true
                 try? await Task.sleep(for: .seconds(2))
@@ -1985,8 +2016,16 @@ struct DYMessagesScreen: View {
                 DYLiveModel.log("DDNATIVECHAT debug-send done err=\(composer.error ?? "-")")
             }
             #endif
+            if !composer.isConnected(to: row.id) {
+                failAttach(row.id, code: "E_BRIDGE", forceRecover: forceRecover, web: web)
+            }
+        case .notReady:
+            failAttach(row.id, code: "E_NOTREADY", forceRecover: forceRecover, web: web)
+        case .notFound:
+            failAttach(row.id, code: "E_NOTFOUND", forceRecover: forceRecover, web: web)
+        case .editorUnavailable:
+            failAttach(row.id, code: "E_NOEDITOR", forceRecover: forceRecover, web: web)
         }
-        if !composer.isConnected(to: row.id) { composerAttachFailed = row.id }
         DYLiveModel.log("DDNATIVECHAT attach composer=\(composer.isConnected(to: row.id)) web=\(result) ms=\(Int(Date().timeIntervalSince(started) * 1000))")
     }
 
@@ -2047,9 +2086,9 @@ struct DYMessagesScreen: View {
                 let shifts = await DYChatOpener.measureShifts(web)
                 DYLiveModel.log("DDCHAT_SHIFT id=\(row.id.suffix(6)) after_reveal=\(shifts)")
             }
-        case .notReady:
+        case .notReady, .editorUnavailable:
             chatStatus = "私信页面还没加载好，请稍后重试"
-            DYLiveModel.log("DDCHAT open miss dom-not-ready")
+            DYLiveModel.log("DDCHAT open miss \(result)")
             rollbackOpen()
         case .notFound:
             chatStatus = "会话位置已变化，正在刷新，请再点一次"
@@ -2279,10 +2318,12 @@ struct DYMessagesScreen: View {
                     if let id = navigation.chatID, composerAttachFailed == id, let row = cache.selectedChat, row.id == id {
                         Button {
                             composerAttachFailed = nil
+                            composerAttachCode = nil
                             composerAttach?.cancel()
-                            composerAttach = Task { await attachComposer(row) }
+                            composerAttach = Task { await attachComposer(row, forceRecover: true) }
                         } label: {
-                            Label("输入框没连上，点此重试", systemImage: "arrow.clockwise").font(.footnote)
+                            let suffix = composerAttachCode.map { " (\($0))" } ?? ""
+                            Label("输入框没连上，点此重试\(suffix)", systemImage: "arrow.clockwise").font(.footnote)
                         }
                         .accessibilityIdentifier("douyin.messages.composer.retry")
                     } else {
@@ -3339,7 +3380,7 @@ struct DYNoticeListScreen: View {
 /// 展开 StrangerConversationList 面板，面板里每个人同样是 conversation-item（onMouseDown）。
 @MainActor
 enum DYChatOpener {
-    enum Result { case opened, notReady, notFound }
+    enum Result: Equatable { case opened, notReady, notFound, editorUnavailable }
 
     /// 等聊天网页「不再动」：消息列表高度、输入框位置连续 3 帧不变才算稳（最多 ~700ms）。
     /// 返回 (采样次数, 毫秒)。
@@ -3684,18 +3725,51 @@ enum DYChatOpener {
             }
           }
           window.__ddOpenT = performance.now();
-          if (!row) {
-            // 虚拟列表 / 列表没渲染：走网页 IM 的会话仓库切换（与点击会话行同一个入口）
+          const findEditor = () => {
+            const preferred = document.querySelector('[class*="messageMsgInputinputRow"] [contenteditable]:not([contenteditable="false"])');
+            if (preferred && preferred.isConnected) return preferred;
+            const list = document.querySelectorAll('[contenteditable]:not([contenteditable="false"])');
+            for (const el of list) {
+              if (el.isConnected && el.offsetWidth > 0 && el.offsetHeight > 0) return el;
+            }
+            return null;
+          };
+          const waitEditor = async (ms) => {
+            const end = Date.now() + ms;
+            while (Date.now() < end) {
+              if (findEditor()) return true;
+              await new Promise(r => setTimeout(r, 100));
+            }
+            return !!findEditor();
+          };
+          let editorReady = false;
+          if (row) {
+            row.scrollIntoView?.({ block: 'nearest' });
+            for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+              const Ctor = type.startsWith('pointer') && window.PointerEvent ? PointerEvent : MouseEvent;
+              row.dispatchEvent(new Ctor(type, { bubbles: true, cancelable: true, view: window, buttons: 1 }));
+            }
+            editorReady = await waitEditor(1800);
+          }
+          if (!editorReady) {
+            // DOM 未命中或点击未切过去：走网页 IM 会话仓库兜底（含列表翻页水合）
             const store = window.conversationStore;
             const cid = id.startsWith('conversation:') ? id.slice('conversation:'.length) : '';
-            const conv = cid && store && (store.conversationMap?.get?.(cid) || store.strangerConversationMap?.get?.(cid));
-            if (!conv || typeof store.setCurConversation !== 'function') return 'miss';
+            let conv = cid && store && (store.conversationMap?.get?.(cid) || store.strangerConversationMap?.get?.(cid));
+            if (!conv && cid && store) {
+              try { store.loadMore?.(); } catch (e) {}
+              try { store.fetchConversations?.(); } catch (e) {}
+              const listSc = document.querySelector('[class*="ConversationListwrapper"], [class*="StrangerConversationListlistWrapper"]');
+              if (listSc) listSc.scrollTop = listSc.scrollHeight;
+              for (let i = 0; i < 12 && !conv; i++) {
+                await new Promise(r => setTimeout(r, 150));
+                conv = store.conversationMap?.get?.(cid) || store.strangerConversationMap?.get?.(cid);
+              }
+            }
+            if (!conv || typeof store?.setCurConversation !== 'function') return row ? 'no_editor' : 'miss';
             store.setCurConversation(conv, 'click_conversation');
-            for (let i = 0; i < 40 && !document.querySelector('[class*="messageMsgInputinputRow"] [contenteditable]'); i++) await new Promise(r => setTimeout(r, 100));
-            if (!document.querySelector('[class*="messageMsgInputinputRow"] [contenteditable]')) return 'miss';
-          } else {
-            row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
-            for (let i = 0; i < 50 && !document.querySelector('[class*="messageMsgInputinputRow"] [contenteditable]'); i++) await new Promise(r => setTimeout(r, 50));
+            editorReady = await waitEditor(2200);
+            if (!editorReady) return 'no_editor';
           }
           let style = document.getElementById('dd-chat-only');
           if (!style) { style = document.createElement('style'); style.id = 'dd-chat-only'; document.head.append(style); }
@@ -3718,6 +3792,10 @@ enum DYChatOpener {
         """#
         let r = try? await web.callAsyncJavaScript(script, arguments: ["id": row.id, "name": row.name, "avatar": row.avatar ?? "", "stranger": row.stranger ? "1" : "0", "appearanceCSS": chatChromeCSS], contentWorld: .page)
         if (r as? String) == "ok" { return .opened }
+        if (r as? String) == "no_editor" {
+            DYLiveModel.log("DDCHAT opener no_editor stranger=\(row.stranger)")
+            return .editorUnavailable
+        }
         DYLiveModel.log("DDCHAT opener miss stranger=\(row.stranger)")
         return .notFound
     }
@@ -3955,7 +4033,7 @@ struct DYStrangerListScreen: View {
             cache.selectedChat = row
             cache.markConversationReadLocally(row.id, lastMessageID: row.lastMessageID)
             if let onOpen { onOpen(row) } else { dismiss() }
-        case .notReady: status = "私信页面还没加载好，请稍后重试"
+        case .notReady, .editorUnavailable: status = "私信页面还没加载好，请稍后重试"
         case .notFound:
             status = "这条会话位置变了，已刷新列表，请再点一次"
             await refresh()

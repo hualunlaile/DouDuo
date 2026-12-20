@@ -936,6 +936,19 @@ final class DYChatWebSession {
         place()
     }
 
+    /// 原生聊天进入/点击重试时主动建连并唤醒后台 /chat WebView（退出 parkedQuiet、确保挂入活跃视图树）
+    @discardableResult
+    func ensureActiveWeb(for model: DouyinWebModel) -> WKWebView? {
+        ensureWeb(model, scheme: parkedScheme)
+        guard let web = model.web else { return nil }
+        place()
+        applyParkedQuiet(web, parked: false)
+        if web.url == nil {
+            web.load(URLRequest(url: chatURL))
+        }
+        return web
+    }
+
     private func place() {
         let cache = DYMessageCache.shared
         guard let web = cache.chatModel.web else {
@@ -1239,6 +1252,7 @@ struct DYChatWebSurface: UIViewRepresentable {
         return box
     }
     func updateUIView(_ uiView: UIView, context: Context) {
+        _ = model.webRevision
         context.coordinator.bind(uiView, model: model, scheme: scheme, active: active)
     }
     static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) { coordinator.unbind(uiView) }

@@ -24,10 +24,14 @@ def check(ok: bool, msg: str) -> None:
         fail += 1
 
 
-# INV-LOGIN-1: 同步 atDocumentStart 拦截 logout + waitUntilReady + decidePolicyFor 兜底
+# INV-LOGIN-1: 同步 atDocumentStart 拦截 logout + native toString 伪装 + waitUntilReady + decidePolicyFor 兜底
 check(
     "atDocumentStart" in guard_src and "syncBlockJS" in guard_src and "logout" in guard_src,
     "INV-LOGIN-1a: DYLogoutBlock 同步注入 documentStart 登出拦截脚本",
+)
+check(
+    "Function.prototype.toString" in guard_src and "Object.defineProperty(fn, 'toString'" in guard_src,
+    "INV-LOGIN-1d: syncBlockJS 保留原生 toString 伪装，不提前击穿 sdkReady()",
 )
 check(
     "func waitUntilReady(" in guard_src and "DYLogoutBlock.waitUntilReady(" in sender_src,
@@ -88,6 +92,30 @@ check(
     and "if !toSend.isEmpty" in streak_src
     and "DYChatWebSender.withSession" in streak_src,
     "INV-STREAK-4: 多目标复用单张后台 /chat WebView，全部已完成时零创建",
+)
+
+# INV-COMPOSER-1..4: 重登建连 / 主动唤醒 / 完整点击+store兜底 / 手动重试强制重载
+msg_src = (ROOT / "DouyinMessages.swift").read_text(encoding="utf-8")
+probe_src = (ROOT / "DYDMProbe.swift").read_text(encoding="utf-8")
+composer_src = (ROOT / "DYChatComposerModel.swift").read_text(encoding="utf-8")
+check(
+    "if DYDMProbe.enabled { DYChatWebSession.shared.noteAccountReset() }" not in msg_src
+    and "DYChatWebSession.shared.noteAccountReset()" in msg_src,
+    "INV-COMPOSER-1: 账号切换无条件通知 DYChatWebSession.noteAccountReset()",
+)
+check(
+    "func ensureActiveWeb(" in probe_src and "ensureActiveWeb(for: chatModel)" in msg_src,
+    "INV-COMPOSER-2: attachComposer 主动唤醒/创建后台 /chat WebView，消灭 no-web 死等",
+)
+check(
+    "attachComposer(row, forceRecover: true)" in msg_src
+    and "reloadChatAndWaitReady(" in msg_src
+    and "func resetTransientLocks()" in composer_src,
+    "INV-COMPOSER-3: 手动重试强制重载 /chat 并释放瞬态锁，附带诊断码",
+)
+check(
+    "editorUnavailable" in msg_src and "no_editor" in msg_src and "pointerdown" in msg_src,
+    "INV-COMPOSER-4: DYChatOpener 完整点击并真实验收编辑器，失败回落 conversationStore 翻页",
 )
 
 print(f"checks failed={fail}")

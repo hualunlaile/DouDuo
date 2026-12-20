@@ -17,27 +17,54 @@ enum DYLogoutBlock {
     static let identifier = "dd-block-web-logout-v1"
     /// WebKit 内容规则：url-filter 是正则，JSON 里 `\\.` 即正则的字面点
     static let rules = #"[{"trigger":{"url-filter":"douyin\\.com/passport/(web|user)/logout"},"action":{"type":"block"}}]"#
-    /// 零窗口同步拦截脚本：在 WKContentRuleList 异步编译完成之前即在 documentStart 拦住登出请求
+    /// 零窗口同步拦截脚本：在 WKContentRuleList 异步编译完成之前即在 documentStart 拦住登出请求；
+    /// 使用 native(fn, orig) 保留原生 toString()（防止提前击穿 DouyinFeedView 的 sdkReady() 与安全 SDK 校验）
     private static let syncBlockJS = #"""
     (function(){
       if (window.__ddLogoutBlockInstalled) return;
       window.__ddLogoutBlockInstalled = true;
-      const isLogout = u => typeof u === 'string' && /\/passport\/(web|user)\/logout/i.test(u);
+      const fnToString = Function.prototype.toString;
+      const native = (fn, orig) => {
+        try {
+          Object.defineProperty(fn, 'toString', {
+            value: function() { return fnToString.call(orig); },
+            configurable: true,
+            writable: true
+          });
+        } catch (e) {}
+        return fn;
+      };
+      const urlOf = u => typeof u === 'string' ? u : (u && typeof u.url === 'string' ? u.url : String(u || ''));
+      const isLogout = u => /\/passport\/(web|user)\/logout/i.test(urlOf(u));
       const origFetch = window.fetch;
-      if (origFetch) {
-        window.fetch = function(input, init) {
-          const url = typeof input === 'string' ? input : (input && input.url) || '';
-          if (isLogout(url)) return Promise.resolve(new Response('{"message":"success"}', {status: 200, headers: {'Content-Type': 'application/json'}}));
+      if (typeof origFetch === 'function') {
+        window.fetch = native(function(input, init) {
+          if (isLogout(input)) {
+            return Promise.resolve(new Response('{"message":"success"}', {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' }
+            }));
+          }
           return origFetch.apply(this, arguments);
-        };
+        }, origFetch);
       }
       const origOpen = XMLHttpRequest.prototype.open;
       const origSend = XMLHttpRequest.prototype.send;
-      XMLHttpRequest.prototype.open = function(m, u) { this.__ddBlockLogout = isLogout(String(u || '')); return origOpen.apply(this, arguments); };
-      XMLHttpRequest.prototype.send = function() { if (this.__ddBlockLogout) return; return origSend.apply(this, arguments); };
-      if (navigator.sendBeacon) {
-        const origBeacon = navigator.sendBeacon.bind(navigator);
-        navigator.sendBeacon = (u, d) => isLogout(String(u || '')) ? true : origBeacon(u, d);
+      if (typeof origOpen === 'function' && typeof origSend === 'function') {
+        XMLHttpRequest.prototype.open = native(function(m, u) {
+          this.__ddBlockLogout = isLogout(u);
+          return origOpen.apply(this, arguments);
+        }, origOpen);
+        XMLHttpRequest.prototype.send = native(function() {
+          if (this.__ddBlockLogout) return;
+          return origSend.apply(this, arguments);
+        }, origSend);
+      }
+      if (typeof navigator.sendBeacon === 'function') {
+        const origBeacon = navigator.sendBeacon;
+        navigator.sendBeacon = native(function(u, d) {
+          return isLogout(u) ? true : origBeacon.apply(this, arguments);
+        }, origBeacon);
       }
     })();
     """#
