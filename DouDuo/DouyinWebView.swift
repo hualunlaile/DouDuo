@@ -203,6 +203,12 @@ final class DouyinWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
         guard let url = action.request.url, let scheme = url.scheme?.lowercased() else {
             decisionHandler(.cancel); return
         }
+        // 同步拦截网页自动跳登出接口（与 DYLogoutBlock 双重护栏，防止踢下线）
+        let lowerPath = url.path.lowercased()
+        if Self.isDouyinHost(url.host), (lowerPath.contains("/passport/web/logout") || lowerPath.contains("/passport/user/logout")) {
+            DYLiveModel.log("DDSESSION blocked logout nav path=\(lowerPath)")
+            decisionHandler(.cancel); return
+        }
         if let onUserLink, action.targetFrame?.isMainFrame != false, let sec = Self.userSecUid(from: url) {
             decisionHandler(.cancel)
             DYLiveModel.log("DDMSGUSER intercept nav sec=\(sec.prefix(12))")

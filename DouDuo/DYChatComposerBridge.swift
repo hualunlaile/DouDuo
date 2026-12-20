@@ -197,13 +197,13 @@ enum DYChatComposerBridge {
         target=sendButton();
         if(target && !target.disabled && target.getAttribute('aria-disabled')!=='true' && Number(getComputedStyle(target).opacity)>0.5) {
           invoke(target);
-          for(let confirmation=0;confirmation<=20;confirmation++) {
+          for(let confirmation=0;confirmation<=40;confirmation++) {
             if(window.__ddNativeChatID!==id || !element.isConnected) return 'sendUnconfirmed';
             if(rawText()==='') {
               const updated=snapshot();
               if(updated) return updated;
             }
-            if(confirmation<20) await sleep(25);
+            if(confirmation<40) await sleep(75);
           }
           return 'sendUnconfirmed';
         }

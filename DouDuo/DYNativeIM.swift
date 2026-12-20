@@ -346,6 +346,11 @@ final class DYNativeIM {
 
     private var seq = UInt64(10000 + Int(Date().timeIntervalSince1970) % 50000)
     private(set) var selfUID: UInt64 = 0
+
+    /// 当服务端回包偶发未附带 field 13 时，允许用已验证的数值型账号 uid 兜底
+    func setFallbackSelfUID(_ uid: UInt64) {
+        if selfUID == 0 && uid > 0 { selfUID = uid }
+    }
     /// 会话缓存（id → 会话），拿票据用
     private(set) var conversations: [String: DYIMConversation] = [:]
     #if DEBUG

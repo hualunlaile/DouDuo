@@ -16,32 +16,85 @@ import WebKit
 enum DYLogoutBlock {
     static let identifier = "dd-block-web-logout-v1"
     /// WebKit 内容规则：url-filter 是正则，JSON 里 `\\.` 即正则的字面点
-    static let rules = #"[{"trigger":{"url-filter":"douyin\\.com/passport/web/logout"},"action":{"type":"block"}}]"#
+    static let rules = #"[{"trigger":{"url-filter":"douyin\\.com/passport/(web|user)/logout"},"action":{"type":"block"}}]"#
+    /// 零窗口同步拦截脚本：在 WKContentRuleList 异步编译完成之前即在 documentStart 拦住登出请求
+    private static let syncBlockJS = #"""
+    (function(){
+      if (window.__ddLogoutBlockInstalled) return;
+      window.__ddLogoutBlockInstalled = true;
+      const isLogout = u => typeof u === 'string' && /\/passport\/(web|user)\/logout/i.test(u);
+      const origFetch = window.fetch;
+      if (origFetch) {
+        window.fetch = function(input, init) {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          if (isLogout(url)) return Promise.resolve(new Response('{"message":"success"}', {status: 200, headers: {'Content-Type': 'application/json'}}));
+          return origFetch.apply(this, arguments);
+        };
+      }
+      const origOpen = XMLHttpRequest.prototype.open;
+      const origSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function(m, u) { this.__ddBlockLogout = isLogout(String(u || '')); return origOpen.apply(this, arguments); };
+      XMLHttpRequest.prototype.send = function() { if (this.__ddBlockLogout) return; return origSend.apply(this, arguments); };
+      if (navigator.sendBeacon) {
+        const origBeacon = navigator.sendBeacon.bind(navigator);
+        navigator.sendBeacon = (u, d) => isLogout(String(u || '')) ? true : origBeacon(u, d);
+      }
+    })();
+    """#
 
     @MainActor private static var list: WKContentRuleList?
+    @MainActor private static var preparing = false
     @MainActor private static var waiting: [WeakController] = []
     private final class WeakController { weak var value: WKUserContentController?; init(_ v: WKUserContentController) { value = v } }
 
-    /// App 启动就编译（有缓存时几毫秒），后台网页开页前基本已就绪
+    @MainActor private static func finishReady(_ compiled: WKContentRuleList?) {
+        preparing = false
+        if let compiled {
+            list = compiled
+            let pending = waiting.compactMap(\.value)
+            waiting = []
+            pending.forEach { $0.add(compiled) }
+            DYLiveModel.log("DDSESSION logout-block ready late=\(pending.count)")
+        }
+    }
+
+    /// App 启动就准备（优先命中本地已编译规则缓存，未命中再编译）
     @MainActor static func prepare() {
-        guard list == nil else { return }
-        WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: rules) { compiled, error in
+        guard list == nil, !preparing else { return }
+        preparing = true
+        let store = WKContentRuleListStore.default()
+        store?.lookUpContentRuleList(forIdentifier: identifier) { existing, _ in
             Task { @MainActor in
-                guard let compiled else {
-                    DYLiveModel.log("DDSESSION logout-block compile failed \(error?.localizedDescription ?? "-")")
+                if let existing {
+                    finishReady(existing)
                     return
                 }
-                list = compiled
-                let pending = waiting.compactMap(\.value)
-                waiting = []
-                pending.forEach { $0.add(compiled) }
-                DYLiveModel.log("DDSESSION logout-block ready late=\(pending.count)")
+                store?.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: rules) { compiled, error in
+                    Task { @MainActor in
+                        if compiled == nil {
+                            DYLiveModel.log("DDSESSION logout-block compile failed \(error?.localizedDescription ?? "-")")
+                        }
+                        finishReady(compiled)
+                    }
+                }
             }
         }
     }
 
-    /// 后台网页的配置里挂上拦截；规则还没编译完就记下来，编译完补挂
+    /// 后台网页加载前等待规则就绪（最多 timeout 秒，超时仍由 syncBlockJS 兜底）
+    @MainActor static func waitUntilReady(timeout: Double = 1.5) async {
+        if list != nil { return }
+        prepare()
+        let deadline = Date().addingTimeInterval(timeout)
+        while list == nil && preparing && Date() < deadline && !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+    }
+
+    /// 后台网页的配置里挂上拦截：先同步注入 documentStart 拦截脚本（0ms 无空窗），再挂 WKContentRuleList
     @MainActor static func install(in cfg: WKWebViewConfiguration) {
+        cfg.userContentController.addUserScript(
+            WKUserScript(source: syncBlockJS, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         if let list { cfg.userContentController.add(list); return }
         waiting.append(WeakController(cfg.userContentController))
         prepare()
@@ -73,6 +126,7 @@ final class DYSessionWatch: NSObject, WKHTTPCookieStoreObserver {
                     DYNativeCookies.invalidate()
                     DYAccountStore.sessionDidChange()
                     DouyinBridge.primary?.reload()
+                    DYStreakKeeper.shared.notifyAuthReady()
                     DYLiveModel.log("DDSESSION restored at launch, no prompt")
                 }
             }
@@ -100,7 +154,9 @@ final class DYSessionWatch: NSObject, WKHTTPCookieStoreObserver {
                 let restored = await DYAccountStore.shared.restoreCurrentIfPossible()
                 if restored {
                     DYLiveModel.log("DDSESSION restored from keychain, no prompt")
+                    DYNativeCookies.invalidate()
                     self.last = .some(await DYLoginState.sessionValue())
+                    DYStreakKeeper.shared.notifyAuthReady()
                 } else {
                     NotificationCenter.default.post(name: .dySessionLost, object: nil)
                 }

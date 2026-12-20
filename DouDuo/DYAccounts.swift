@@ -63,11 +63,20 @@ final class DYAccountStore: ObservableObject {
 
     // MARK: 登录后记账号
 
+    private static func hasValidSessionCookie(_ cookies: [HTTPCookie]) -> Bool {
+        let now = Date()
+        return cookies.contains { c in
+            (c.name == "sessionid" || c.name == "sessionid_ss")
+                && !c.value.isEmpty
+                && (c.expiresDate == nil || c.expiresDate! > now)
+        }
+    }
+
     /// 当前登录的人：把这份登录 cookie 存起来（同一个 uid 覆盖）
     func remember(_ user: DYUser) async {
         guard !user.uid.isEmpty else { return }
         let cookies = await Self.douyinCookies()
-        guard cookies.contains(where: { $0.name == "sessionid" && !$0.value.isEmpty }) else { return }
+        guard Self.hasValidSessionCookie(cookies) else { return }
         guard let blob = Self.encode(cookies) else { return }
         Self.keychainSet(blob, account: user.uid)
         await Self.saveExtras(uid: user.uid, cookies: cookies)
@@ -75,6 +84,8 @@ final class DYAccountStore: ObservableObject {
         if let i = accounts.firstIndex(where: { $0.id == user.uid }) { accounts[i] = entry } else { accounts.append(entry) }
         currentID = user.uid
         persist()
+        DYNativeCookies.invalidate()
+        DYStreakKeeper.shared.notifyAuthReady()
         DYLiveModel.log("DDACCOUNT remember uid=…\(user.uid.suffix(4)) n=\(accounts.count) cookies=\(cookies.count)")
     }
 
@@ -146,11 +157,11 @@ final class DYAccountStore: ObservableObject {
         keychainDelete(account: extrasAccount(id))
     }
 
-    /// 当前账号的 cookie 刷新一份进 Keychain（只有当前 sessionid 属于记录的那个账号才存）
+    /// 当前账号的 cookie 刷新一份进 Keychain（只有当前 sessionid 非空且未过期才覆写，防止掉线态冲掉有效备份）
     private func refreshCurrentSnapshot() async {
         guard let id = currentID, accounts.contains(where: { $0.id == id }) else { return }
         let cookies = await Self.douyinCookies()
-        guard cookies.contains(where: { $0.name == "sessionid" && !$0.value.isEmpty }), let blob = Self.encode(cookies) else { return }
+        guard Self.hasValidSessionCookie(cookies), let blob = Self.encode(cookies) else { return }
         Self.keychainSet(blob, account: id)
         await Self.saveExtras(uid: id, cookies: cookies)
     }

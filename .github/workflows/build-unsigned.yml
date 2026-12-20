@@ -163,7 +163,7 @@ jobs:
                       "type": "1",
                       "version": ver,
                       "versionDate": now,
-                      "versionDescription": f"DouDuo {ver}（自编译优化版）\n\n修复\n- 私信聊天：修复冷启动/陌生人会话及后台网页未解冻/DOM未挂载导致永久卡在「输入框连接中…」\n- 稳定性：修复直播 Gzip FEXTRA 解析、Protobuf 负值、边下边播溢出、视频 Fit/分屏除零、分享链接域名校验等 11 处边界漏洞\n\n优化\n- 分享链接解析提速 318x-715x，话题屏蔽提速 106x-165x，签名/缓存区间/历史环/缩略图去重与弹幕二分游标全面提速\n- 清理无引用死代码并简化复杂条件链",
+                      "versionDescription": f"DouDuo {ver}（自编译优化版）\n\n修复\n- 自动续火花：修复冷启动/回前台/手动「立即续一次」因 selfUID==0 死锁误报「需要先登录」、多目标全局退避连坐、离屏 WebView 节流、发送清空 500ms 误判与深层会话找不到\n- 登录守护：同步 documentStart + 导航拦截 /passport/web/logout 消除冷启动竞态掉登录，Keychain 快照增加未过期 sessionid 保护并在恢复后刷新原生缓存\n- 私信聊天与稳定性：保留 v3.0.7 输入框连接修复、11 处边界修复与全链路性能优化",
                       "subtitle": "原生 SwiftUI 第三方抖音客户端（自编译优化版）",
                       "localizedDescription": "抖多个人自编译优化版（未签名 IPA），原生 SwiftUI，适配折叠屏、iPad 与普通 iPhone。",
                       "lock": "0",

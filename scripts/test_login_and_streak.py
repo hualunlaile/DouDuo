@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""DouDuo v3.0.8 登录守护 & 自动续火花回归断言 (INV-LOGIN-1..2, INV-STREAK-1..4)."""
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[1] / "DouDuo"
+
+guard_src = (ROOT / "DYSessionGuard.swift").read_text(encoding="utf-8")
+accounts_src = (ROOT / "DYAccounts.swift").read_text(encoding="utf-8")
+webview_src = (ROOT / "DouyinWebView.swift").read_text(encoding="utf-8")
+streak_src = (ROOT / "DYStreakKeeper.swift").read_text(encoding="utf-8")
+sender_src = (ROOT / "DYChatWebSender.swift").read_text(encoding="utf-8")
+bridge_src = (ROOT / "DYChatComposerBridge.swift").read_text(encoding="utf-8")
+im_src = (ROOT / "DYNativeIM.swift").read_text(encoding="utf-8")
+
+fail = 0
+
+
+def check(ok: bool, msg: str) -> None:
+    global fail
+    print(("PASS " if ok else "FAIL ") + msg)
+    if not ok:
+        fail += 1
+
+
+# INV-LOGIN-1: 同步 atDocumentStart 拦截 logout + waitUntilReady + decidePolicyFor 兜底
+check(
+    "atDocumentStart" in guard_src and "syncBlockJS" in guard_src and "logout" in guard_src,
+    "INV-LOGIN-1a: DYLogoutBlock 同步注入 documentStart 登出拦截脚本",
+)
+check(
+    "func waitUntilReady(" in guard_src and "DYLogoutBlock.waitUntilReady(" in sender_src,
+    "INV-LOGIN-1b: DYChatWebSender 加载 /chat 前等待 DYLogoutBlock 就绪",
+)
+check(
+    "/passport/web/logout" in webview_src and "decisionHandler(.cancel)" in webview_src,
+    "INV-LOGIN-1c: DouyinWebView decidePolicyFor 同步拦截登出导航",
+)
+
+# INV-LOGIN-2: Keychain 快照非空且未过期 sessionid 保护 + 恢复后清原生缓存并唤醒续火花
+check(
+    "hasValidSessionCookie(" in accounts_src and "expiresDate" in accounts_src,
+    "INV-LOGIN-2a: Keychain 快照写入前校验非空且未过期 sessionid",
+)
+check(
+    "DYNativeCookies.invalidate()" in guard_src and "DYStreakKeeper.shared.notifyAuthReady()" in guard_src,
+    "INV-LOGIN-2b: Keychain 自愈后立即失效 DYNativeCookies 并通知续火花",
+)
+
+# INV-STREAK-1: loadConversations 前严禁 guard selfUID > 0，且有 setFallbackSelfUID 兜底
+for fn_name in ("func tick(", "func runNow("):
+    pos = streak_src.index(fn_name)
+    body_head = streak_src[pos : pos + 900]
+    check(
+        "DYNativeIM.shared.selfUID > 0" not in body_head,
+        f"INV-STREAK-1a: {fn_name} 不再在 loadConversations 前因 selfUID==0 死锁退出",
+    )
+check(
+    "func setFallbackSelfUID(" in im_src and "setFallbackSelfUID(" in streak_src,
+    "INV-STREAK-1b: 支持数值型 currentID 兜底填充 selfUID",
+)
+
+# INV-STREAK-2: 禁止实例级全局 retryAt / failures，按 target.id 隔离退避
+check(
+    not re.search(r"^\s*private\s+var\s+(retryAt|failures)\b", streak_src, re.M)
+    and "private var backoffs: [String: TargetBackoff]" in streak_src,
+    "INV-STREAK-2: 退避表按 conversationID 独立隔离，无全局 retryAt/failures 连坐",
+)
+
+# INV-STREAK-3: holder 在屏内非负坐标 + actionJS 清空窗口 >= 2500ms + 深层会话自动翻页
+check(
+    "x: -4" not in sender_src and "y: -4" not in sender_src and "CGRect(x: 0, y: 0, width: 1, height: 1)" in sender_src,
+    "INV-STREAK-3a: DYChatWebSender holder 挂载于屏内 (0,0,1,1) 消除 WebKit 离屏节流",
+)
+check(
+    "confirmation<=40" in bridge_src and "sleep(75)" in bridge_src,
+    "INV-STREAK-3b: DYChatComposerBridge 发送清空确认窗口放宽至 3000ms (40x75ms)",
+)
+check(
+    "loadMore" in sender_src and "scrollTop = sc.scrollHeight" in sender_src,
+    "INV-STREAK-3c: openJS 支持深层会话自动翻页查找",
+)
+
+# INV-STREAK-4: 批次单 WebView 复用且今日均已完成时零创建
+check(
+    "static func withSession(" in sender_src
+    and "if !toSend.isEmpty" in streak_src
+    and "DYChatWebSender.withSession" in streak_src,
+    "INV-STREAK-4: 多目标复用单张后台 /chat WebView，全部已完成时零创建",
+)
+
+print(f"checks failed={fail}")
+sys.exit(1 if fail else 0)
