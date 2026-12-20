@@ -36,7 +36,7 @@ final class DYCookieJar {
         DYTicketStore.invalidate()
         if had { DYLiveModel.log("DDNATIVE session dropped reason=\(reason)") }
     }
-    private func save() { UserDefaults.standard.set(cookies, forKey: Self.key); UserDefaults.standard.synchronize() }
+    private func save() { UserDefaults.standard.set(cookies, forKey: Self.key) }
 
     var header: String {
         cookies.filter { !$0.key.hasPrefix("__dd_") }.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: "; ")
@@ -149,25 +149,67 @@ enum DYPassport {
         return String(Int(d.timeIntervalSince1970))
     }
 
+    private static let lowerHex: [UInt8] = Array("0123456789abcdef".utf8)
+    private static let upperHex: [UInt8] = Array("0123456789ABCDEF".utf8)
+    /// encodeURIComponent 免转义 ASCII 位掩码（A-Z, a-z, 0-9, - _ . ! ~ * ' ( )）
+    /// 0..63: 33('!'), 39('\''), 40('('), 41(')'), 42('*'), 45('-'), 46('.'), 48..57('0'..'9')
+    private static let encPlainLo: UInt64 = (1 << 33) | (1 << 39) | (1 << 40) | (1 << 41) | (1 << 42)
+        | (1 << 45) | (1 << 46) | (0x3FF << 48)
+    /// 64..127: 65..90('A'..'Z'), 95('_'), 97..122('a'..'z'), 126('~')
+    private static let encPlainHi: UInt64 = (0x3FF_FFFF << 1) | (1 << 31) | (0x3FF_FFFF << 33) | (1 << 62)
+
+    @inline(__always)
+    private static func isEncPlain(_ b: UInt8) -> Bool {
+        guard b < 128 else { return false }
+        let word = b < 64 ? encPlainLo : encPlainHi
+        return (word & (1 &<< (b & 63))) != 0
+    }
+
     static func sha256Hex(_ s: String) -> String {
-        SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined()
+        let digest = SHA256.hash(data: Data(s.utf8))
+        return String(unsafeUninitializedCapacity: 64) { buf in
+            var i = 0
+            for b in digest {
+                buf[i] = lowerHex[Int(b >> 4)]
+                buf[i &+ 1] = lowerHex[Int(b & 0x0f)]
+                i &+= 2
+            }
+            return 64
+        }
     }
 
     /// hex(utf8(s) XOR 0x05)
     static func x5(_ s: String) -> String {
-        Data(s.utf8).map { String(format: "%02x", $0 ^ 0x05) }.joined()
+        let count = s.utf8.count
+        guard count > 0 else { return "" }
+        return String(unsafeUninitializedCapacity: count &* 2) { buf in
+            var i = 0
+            for b in s.utf8 {
+                let x = b ^ 0x05
+                buf[i] = lowerHex[Int(x >> 4)]
+                buf[i &+ 1] = lowerHex[Int(x & 0x0f)]
+                i &+= 2
+            }
+            return i
+        }
     }
 
     /// encodeURIComponent 口径（空格 %20，保留 !*'()）
     static func encComponent(_ s: String) -> String {
-        var out = ""
-        for b in s.utf8 {
-            let c = Int(b)
-            let plain = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
-                || c == 45 || c == 95 || c == 46 || c == 33 || c == 126 || c == 42 || c == 39 || c == 40 || c == 41
-            if plain { out.append(Character(UnicodeScalar(b))) } else { out += String(format: "%%%02X", c) }
+        let utf8 = s.utf8
+        guard !utf8.isEmpty else { return "" }
+        var out = [UInt8]()
+        out.reserveCapacity(utf8.count + (utf8.count >> 2))
+        for b in utf8 {
+            if isEncPlain(b) {
+                out.append(b)
+            } else {
+                out.append(0x25) // '%'
+                out.append(upperHex[Int(b >> 4)])
+                out.append(upperHex[Int(b & 0x0f)])
+            }
         }
-        return out
+        return String(decoding: out, as: UTF8.self)
     }
 
     static func query(_ pairs: [(String, String)]) -> String {

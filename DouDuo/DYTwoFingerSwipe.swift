@@ -38,6 +38,7 @@ enum DYTwoFingerSwipe {
     static let spreadRange: ClosedRange<CGFloat> = 0.8...1.25
 
     static func axis(_ t: CGPoint) -> Direction? {
+        guard t.x.isFinite, t.y.isFinite, t.x != 0 || t.y != 0 else { return nil }
         let ax = abs(t.x), ay = abs(t.y)
         if ax >= ay * dominance { return t.x < 0 ? .left : .right }
         if ay >= ax * dominance { return t.y < 0 ? .up : .down }

@@ -35,6 +35,14 @@ struct DYClassicNativeForwardPanel: View {
     private let avatarSize: CGFloat = 54
     private let inset = WuWeiDesign.Spacing.lg
 
+    private static let statusNoticeKeywords = ["已复制", "失败", "未发送", "合成", "保存", "未确认", "未接受"]
+
+    private var showsContactStatus: Bool {
+        if loading { return true }
+        guard !status.isEmpty else { return false }
+        return selectedID != nil || Self.statusNoticeKeywords.contains { status.contains($0) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
@@ -47,7 +55,7 @@ struct DYClassicNativeForwardPanel: View {
                     .padding(.horizontal, inset)
             } else {
                 contactRow
-                if loading || (!status.isEmpty && (selectedID != nil || status.contains("已复制") || status.contains("失败") || status.contains("未发送") || status.contains("合成") || status.contains("保存") || status.contains("未确认") || status.contains("未接受"))) {
+                if showsContactStatus {
                     contactStatus
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, inset)

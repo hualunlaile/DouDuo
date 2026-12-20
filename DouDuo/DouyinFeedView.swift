@@ -3919,9 +3919,13 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
     @State private var bookFoldComments = false
     private var liveRoomOpen: Bool { tab == .live && live.entered }
     private var sidePanelOpen: Bool {
-        !showSearch && (residentComments || (supportsSidePanel && (authorTarget != nil || (showComments && !presentsLandscapeComments))))
+        guard !showSearch else { return false }
+        if residentComments { return true }
+        return supportsSidePanel && (authorTarget != nil || (showComments && !presentsLandscapeComments))
     }
-    private var hidesVideoChrome: Bool { (!showSearch && (showComments || residentComments || authorTarget != nil)) || liveRoomOpen }
+    private var hidesVideoChrome: Bool {
+        liveRoomOpen || (!showSearch && (showComments || residentComments || authorTarget != nil))
+    }
     private var innerPortrait: Bool { stacksLandscapeComments && !hingeClosed }
     private var compactDuoHeader: Bool { hingeClosed || innerPortrait }
     private var anchorsHeaderToWindow: Bool { horizontalCommentStatus || compactDuoHeader }
@@ -3933,18 +3937,19 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
     }
 
     private var commentAweme: DYAweme? { (tab == .follow ? visibleVideo : (current?.live == nil ? current : nil)) ?? captionItem }
+    private var canPresentFeedComment: Bool {
+        !showSearch && authorTarget == nil && tab != .live && commentAweme != nil
+    }
     private var horizontalCommentStatus: Bool {
-        (bookFoldComments || (duoLandscapeWindow && showComments))
-            && !showSearch && authorTarget == nil && tab != .live && commentAweme != nil
+        canPresentFeedComment && (bookFoldComments || (duoLandscapeWindow && showComments))
     }
 
     private var hidesCommentStatus: Bool {
-        (hingeClosed || stacksLandscapeComments) && showComments && !showSearch
-            && authorTarget == nil && tab != .live && commentAweme != nil
+        canPresentFeedComment && showComments && (hingeClosed || stacksLandscapeComments)
     }
 
     private var presentsLandscapeComments: Bool {
-        showComments && !showSearch && authorTarget == nil && tab != .live
+        canPresentFeedComment && showComments
             && DYInlineCommentPlacement.applies(to: commentAweme, enabled: stacksLandscapeComments)
     }
 
@@ -7168,24 +7173,6 @@ struct DYCommentPanel: View {
     }
 }
 
-// MARK: - 评论表情
-
-/// 评论输入框的表情面板（纯 emoji，跟着文字一起发，不依赖抖音的表情包接口）
-enum DYCommentEmoji {
-    static let all: [String] = [
-        "😀", "😄", "😁", "😂", "🤣", "😊", "😍", "🥰",
-        "😘", "😎", "🤩", "🥳", "😏", "😅", "😅", "🙃",
-        "😢", "😭", "😤", "😡", "🤬", "😱", "😨", "😰",
-        "🤔", "🤨", "😐", "😑", "🙄", "😴", "🥱", "🤯",
-        "😳", "🥺", "😬", "🤐", "🤫", "🤭", "😷", "🤒",
-        "👍", "👎", "👏", "🙏", "💪", "🤝", "👌", "✌️",
-        "👊", "🫶", "❤️", "💔", "🔥", "🎉", "🎊", "💯",
-        "⭐", "✨", "🌹", "🌸", "🍺", "🍻", "☕", "🧋",
-        "🍜", "🍚", "🍗", "🍰", "🎮", "⚽", "🏀", "🚀",
-        "💰", "🎁", "🐶", "🐱", "🐼", "🦁", "🐸", "🦄"
-    ]
-}
-
 // MARK: - 评论配图 / 表情包贴纸
 
 /// 评论里的图片与贴纸：缩略图按原比例限高显示，点开全屏横滑看原图（同图集用 TabView 分页）
@@ -7248,36 +7235,6 @@ struct DYCommentViewerTarget: Identifiable {
     let id = UUID()
     let images: [DYCommentImage]
     let start: Int
-}
-
-struct DYCommentImageViewer: View {
-    let target: DYCommentViewerTarget
-    @Environment(\.dismiss) private var dismiss
-    @State private var page = 0
-
-    var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Color.ddBackground.ignoresSafeArea()
-            TabView(selection: $page) {
-                ForEach(Array(target.images.enumerated()), id: \.offset) { i, img in
-                    CachedAsyncImage(url: URL(string: img.full)) { v in v.resizable().scaledToFit() }
-                        placeholder: { ProgressView().tint(.white) }
-                        .tag(i)
-                }
-            }
-            .tabViewStyle(.page(indexDisplayMode: target.images.count > 1 ? .always : .never))
-            .ignoresSafeArea()
-            .onTapGesture { dismiss() }
-            Button { dismiss() } label: {
-                Image(systemName: "xmark").font(.headline.weight(.semibold)).foregroundStyle(.white)
-                    .frame(width: 44, height: 44).background(Circle().fill(.black.opacity(0.4)))
-            }
-            .padding(16)
-            .accessibilityIdentifier("douyin.comment.viewer.close")
-        }
-        .dyEdgeBack { dismiss() }
-        .onAppear { page = target.start }
-    }
 }
 
 private struct DYTopChromeFrameKey: PreferenceKey {

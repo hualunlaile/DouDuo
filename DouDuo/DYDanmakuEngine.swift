@@ -60,6 +60,7 @@ final class DYDanmakuEngineView: UIView {
     private var cursor = 0                    // queue 中下一条要看的位置
     private var done = Set<String>()          // 本轮（上次清屏后）已出场或已丢弃的 id
     private var flying: [DYFlying] = []
+    private var laneLast: [DYFlying?] = []
     private var pool: [CALayer] = []
     private var images: [String: CGImage] = [:]
     private var sizes: [String: CGSize] = [:]
@@ -138,14 +139,25 @@ final class DYDanmakuEngineView: UIView {
     /// 没有在飞的、也没有待出场的弹幕时不跑逐帧刷新（否则 120 帧空转。真机：弹幕刷新占主线程约 1 成）
     private var hasWork: Bool { !flying.isEmpty || cursor < queue.count }
 
+    /// 有序队列上的二分下界：返回首个 offset >= target 的下标（O(log N)）
+    private func lowerBound(offset target: Double) -> Int {
+        var lo = 0, hi = queue.count
+        while lo < hi {
+            let mid = lo &+ ((hi &- lo) >> 1)
+            if queue[mid].offset < target { lo = mid &+ 1 } else { hi = mid }
+        }
+        return lo
+    }
+
     /// 新到的弹幕并入队列；已经在飞的不受影响，过去时间点的不倒着补（跟抖音一样）
     private func merge(_ items: [DYDanmaku]) {
         let fresh = items.filter { $0.offset.isFinite && $0.offset >= 0 && !$0.id.isEmpty && !queued.contains($0.id) }
         guard !fresh.isEmpty else { return }
         for d in fresh { queued.insert(d.id) }
         let resumeFrom = cursor < queue.count ? queue[cursor].offset : (lastT >= 0 ? lastT : 0)
-        queue = (queue + fresh).sorted { $0.offset == $1.offset ? $0.id < $1.id : $0.offset < $1.offset }
-        cursor = queue.firstIndex { $0.offset >= resumeFrom } ?? queue.count
+        queue.append(contentsOf: fresh)
+        queue.sort { $0.offset == $1.offset ? $0.id < $1.id : $0.offset < $1.offset }
+        cursor = lowerBound(offset: resumeFrom)
         prerenderedTo = 0
     }
 
@@ -184,7 +196,7 @@ final class DYDanmakuEngineView: UIView {
         lastShown.removeAll()
         done.removeAll()
         // 从新位置往后排（抖音：快进/拖动后清屏，从当前时间重新出）
-        cursor = queue.firstIndex { $0.offset >= t } ?? queue.count
+        cursor = lowerBound(offset: t)
         prerenderedTo = 0
         lastT = t
     }
@@ -314,13 +326,17 @@ final class DYDanmakuEngineView: UIView {
 
     /// 一条轨道能放：上一条的尾巴已经离开右边缘至少 gap，且新的（可能更快）在上一条离屏之前追不上它
     private func freeLane(at t: Double, width: CGFloat, speed: CGFloat, screen: CGFloat) -> Int? {
-        var lastOn = [DYFlying?](repeating: nil, count: lanes)
+        if laneLast.count != lanes {
+            laneLast = [DYFlying?](repeating: nil, count: lanes)
+        } else {
+            for i in 0..<lanes { laneLast[i] = nil }
+        }
         for f in flying where f.lane < lanes {
-            if let cur = lastOn[f.lane], cur.born >= f.born { continue }
-            lastOn[f.lane] = f
+            if let cur = laneLast[f.lane], cur.born >= f.born { continue }
+            laneLast[f.lane] = f
         }
         for lane in 0..<lanes {
-            guard let prev = lastOn[lane] else { return lane }
+            guard let prev = laneLast[lane] else { return lane }
             let tail = prev.tailX(at: t)
             guard tail + DYDanmakuStyle.gap <= screen else { continue }
             if speed > prev.speed {

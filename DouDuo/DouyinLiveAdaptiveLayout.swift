@@ -99,10 +99,11 @@ enum DYLiveAdaptiveLayoutEngine {
         let full = DYLiveAdaptiveDecision(layout: .existing, video: bounds, interaction: bounds)
         guard usable(bounds) else { return full }
         let aspect: CGFloat = {
-            guard let v = videoSize, v.width.isFinite, v.height.isFinite, v.width > 1, v.height > 1 else { return 0 }
-            return v.width / v.height
+            guard let v = videoSize, v.width.isFinite, v.height.isFinite, v.width > 0, v.height > 0 else { return 0 }
+            let ratio = v.width / v.height
+            return ratio.isFinite && ratio > 0 ? ratio : 0
         }()
-        if orientation(videoSize: videoSize) == .landscape, bounds.height >= bounds.width {
+        if orientation(videoSize: videoSize) == .landscape, aspect > 0, bounds.height >= bounds.width {
             let wanted = bounds.width / aspect + 56
             let h = min(max(wanted, bounds.height * 0.35), bounds.height * 0.65)
             return DYLiveAdaptiveDecision(

@@ -40,9 +40,19 @@ final class ImageCache {
     /// （上面注释吹的「跨启动不丢」是假的，实际每次启动把所有图重下一遍），
     /// 而且旧文件永远没人认领也没人删，缓存目录只增不减。
     /// SHA256 是确定性的，同一 URL 永远同一文件名。
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
     private func diskPath(_ url: URL) -> URL {
-        let name = SHA256.hash(data: Data(url.absoluteString.utf8))
-            .map { String(format: "%02x", $0) }.joined()
+        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+        let name = String(unsafeUninitializedCapacity: 64) { buf in
+            var idx = 0
+            for byte in digest {
+                buf[idx] = Self.hexDigits[Int(byte >> 4)]
+                buf[idx + 1] = Self.hexDigits[Int(byte & 0x0f)]
+                idx += 2
+            }
+            return 64
+        }
         return diskDir.appendingPathComponent(name)
     }
 
@@ -171,18 +181,28 @@ extension ImageCache {
         memoryCached(thumbKey(url, maxPixel))
     }
 
-    /// 后台下采样：原图优先用内存/磁盘缓存的数据，没有才走 load() 下载（顺带写盘）
+    /// 后台下采样：原图优先用内存/磁盘缓存的数据，没有才走 load() 下载（顺带写盘）。同 URL + 尺寸并发去重。
     func loadThumb(_ url: URL, maxPixel: Int) async -> UIImage? {
         let key = thumbKey(url, maxPixel)
         if let hit = memoryCached(key) { return hit }
-        let thumb: UIImage? = await Task.detached(priority: .userInitiated) { [self] () -> UIImage? in
-            var data = diskData(url)
-            if data == nil, let full = await self.load(url) {
-                data = diskData(url) ?? full.jpegData(compressionQuality: 0.9)
+        var created = false
+        let task: Task<UIImage?, Never> = lock.withLock {
+            if let running = inflight[key] { return running }
+            created = true
+            let fresh = Task.detached(priority: .userInitiated) { [self] () -> UIImage? in
+                var data = diskData(url)
+                if data == nil, let full = await self.load(url) {
+                    data = diskData(url) ?? full.jpegData(compressionQuality: 0.9)
+                }
+                guard let data else { return nil }
+                return Self.downsample(data, maxPixel: maxPixel)
             }
-            guard let data else { return nil }
-            return Self.downsample(data, maxPixel: maxPixel)
-        }.value
+            inflight[key] = fresh
+            return fresh
+        }
+        let thumb = await task.value
+        guard created else { return thumb }
+        lock.withLock { inflight[key] = nil }
         if let thumb {
             let cost = thumb.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
             storeMemory(thumb, for: key, cost: cost)
@@ -302,64 +322,6 @@ struct CachedAsyncImage<Content: View, Placeholder: View>: View {
                 uiImage = img
             } else {
                 failed = true
-            }
-        }
-    }
-}
-
-/// 渐进式图片：先显示小图（thumb，快），后台拉大图（full），加载完无缝替换成清晰大图。
-struct ProgressiveImage<Content: View, Placeholder: View>: View {
-    let thumbURL: URL?
-    let fullURL: URL?
-    @ViewBuilder let content: (Image) -> Content
-    @ViewBuilder let placeholder: () -> Placeholder
-
-    @State private var uiImage: UIImage?
-    @State private var isFull = false
-
-    init(
-        thumbURL: URL?,
-        fullURL: URL?,
-        @ViewBuilder content: @escaping (Image) -> Content,
-        @ViewBuilder placeholder: @escaping () -> Placeholder
-    ) {
-        self.thumbURL = thumbURL
-        self.fullURL = fullURL
-        self.content = content
-        self.placeholder = placeholder
-        // 同步命中：优先大图，否则小图
-        let initial = fullURL.flatMap { ImageCache.shared.memoryCached($0) }
-            ?? thumbURL.flatMap { ImageCache.shared.memoryCached($0) }
-        _uiImage = State(initialValue: initial)
-        _isFull = State(initialValue: fullURL.flatMap { ImageCache.shared.memoryCached($0) } != nil)
-    }
-
-    var body: some View {
-        // 与 CachedAsyncImage 保持一致：body 里同步兜底读一次内存缓存。
-        // @State 会随 view 重建（滚动回收 cell）被重置，只要缓存里有图，
-        // 之前只有 CachedAsyncImage 有这个兜底，ProgressiveImage 漏了）。
-        let display = uiImage
-            ?? fullURL.flatMap { ImageCache.shared.memoryCached($0) }
-            ?? thumbURL.flatMap { ImageCache.shared.memoryCached($0) }
-        return Group {
-            if let img = display {
-                content(Image(uiImage: img))
-            } else {
-                placeholder()
-            }
-        }
-        .task(id: fullURL) {
-            // 1) 先上小图（如果还没有大图）
-            if !isFull, uiImage == nil, let t = thumbURL {
-                if let small = await ImageCache.shared.load(t) {
-                    if !isFull { uiImage = small }
-                }
-            }
-            // 2) 后台拉大图，好了替换
-            guard let f = fullURL else { return }
-            if let big = await ImageCache.shared.load(f) {
-                uiImage = big
-                isFull = true
             }
         }
     }

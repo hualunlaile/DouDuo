@@ -653,6 +653,9 @@ struct PlayerPage: View {
         return source == offlineContext.localURL()
     }
 
+    private var hasPlaybackEngine: Bool { player != nil || vlc != nil }
+    private var showsPausedIndicator: Bool { !cleanScreen && isActive && !isPlaying && hasPlaybackEngine && !seeking }
+
     var body: some View {
         let offlinePosition = isActive && firstFrame && playingLocalFile ? offlineContext?.position : nil
         let _ = (pageLife.onEnded = onEnded)
@@ -686,7 +689,7 @@ struct PlayerPage: View {
                             .modifier(DYClosedPortraitAlignment(viewport: geometry.size,
                                                                videoAspect: videoAspect, fills: fillsVideoPlane,
                                                                raisesFit: !showsVideoAboveComments))
-                        if !cleanScreen && isActive && !isPlaying && (player != nil || vlc != nil) && !seeking {
+                        if showsPausedIndicator {
                             Image(systemName: "play.fill").font(.system(size: 52 * ui)).foregroundStyle(.white.opacity(0.75))
                         }
                     }
@@ -757,7 +760,7 @@ struct PlayerPage: View {
             if seeking {
                 seekHUD
             }
-            if !usesClassicVideoLayout && !cleanScreen && isActive && !isPlaying && (player != nil || vlc != nil) && !seeking {
+            if !usesClassicVideoLayout && showsPausedIndicator {
                 Image(systemName: "play.fill").font(.system(size: 52 * ui)).foregroundStyle(.white.opacity(0.9))
                     .themeShadow(.mediaLabel)
                     .allowsHitTesting(false)

@@ -76,9 +76,9 @@ enum DYVideoFit {
 
     /// 全屏容器不变。Fit 时返回居中内容尺寸，短边留给环境光。
     static func contentSize(container: CGSize, videoAspect: Double, fillWidth: Bool) -> CGSize {
-        guard container.width > 1, container.height > 1 else { return container }
+        guard container.width.isFinite, container.height.isFinite, container.width > 1, container.height > 1 else { return container }
         let screenAspect = container.width / container.height
-        let aspect = videoAspect > 0 ? videoAspect : screenAspect
+        let aspect = (videoAspect.isFinite && videoAspect > 0) ? videoAspect : screenAspect
         guard presentation(fillWidth: fillWidth, videoAspect: aspect, screenAspect: screenAspect) == .aspectFit else {
             return container
         }
@@ -102,17 +102,22 @@ enum DYVideoFit {
 
     /// Keep the pager and player at their original size while moving the rendered image.
     static func commentPlacement(viewport: CGRect, fitted: CGSize, target: CGRect?) -> (scale: CGFloat, offset: CGSize) {
-        guard let target, fitted.width > 0, fitted.height > 0 else { return (1, .zero) }
+        guard let target,
+              target.width.isFinite, target.height.isFinite, target.width > 0, target.height > 0,
+              viewport.midX.isFinite, viewport.midY.isFinite,
+              fitted.width.isFinite, fitted.height.isFinite, fitted.width > 0, fitted.height > 0 else { return (1, .zero) }
         let scale = min(1, target.width / fitted.width, target.height / fitted.height)
+        guard scale.isFinite, scale > 0 else { return (1, .zero) }
         let centerY = target.minY + fitted.height * scale / 2
         return (scale, CGSize(width: target.midX - viewport.midX, height: centerY - viewport.midY))
     }
 
     /// VLC 先按等比 fit 画，再只在需要铺满时放大。Fit 的倍数是 1。
     static func vlcScale(fillWidth: Bool, videoAspect: Double, screenAspect: Double) -> CGFloat {
-        guard videoAspect > 0, screenAspect > 0 else { return 1 }
+        guard videoAspect.isFinite, screenAspect.isFinite, videoAspect > 0, screenAspect > 0 else { return 1 }
         guard presentation(fillWidth: fillWidth, videoAspect: videoAspect, screenAspect: screenAspect) == .aspectFill else { return 1 }
-        return CGFloat(max(screenAspect / videoAspect, videoAspect / screenAspect))
+        let scale = max(screenAspect / videoAspect, videoAspect / screenAspect)
+        return scale.isFinite && scale > 0 ? CGFloat(scale) : 1
     }
 
     /// 推荐流按横屏还是竖屏选片：半折叠时横竖反过来。

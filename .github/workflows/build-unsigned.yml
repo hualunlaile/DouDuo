@@ -11,6 +11,9 @@ concurrency:
   group: build-unsigned-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 jobs:
   build:
     # 工程 deployment target 是 iOS 26，且代码里用了 iOS 27.1 的 API（reservedRegions / DeviceHinge /
@@ -117,3 +120,69 @@ jobs:
           path: build/ipa/*.ipa
           if-no-files-found: error
           retention-days: 14
+
+      - name: 发布 Release 并生成全能签软件源 JSON
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD: ${{ steps.meta.outputs.build }}
+          IPA_NAME: ${{ steps.meta.outputs.ipa }}
+        run: |
+          set -euo pipefail
+          IPA_PATH="build/ipa/$IPA_NAME"
+          TAG="v${VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA_PATH" --clobber
+          else
+            gh release create "$TAG" "$IPA_PATH" \
+              --title "DouDuo ${VERSION} (build ${BUILD})" \
+              --notes "自编译优化版（未签名 IPA，需自备证书或全能签安装）。包含核心性能加速、多处边界崩溃与私信「输入框连接中…」静默卡死修复。"
+          fi
+          python3 - <<'PY'
+          import json, os, pathlib, datetime
+          repo = os.environ["REPO"]
+          ver = os.environ["VERSION"]
+          ipa = os.environ["IPA_NAME"]
+          ipa_path = pathlib.Path("build/ipa") / ipa
+          size = str(ipa_path.stat().st_size)
+          now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+          tag = f"v{ver}"
+          source = {
+              "name": "抖多自编译优化源",
+              "identifier": "me.rrmm.douduo.source.custom",
+              "sourceURL": f"https://raw.githubusercontent.com/{repo}/main/docs/source/douduo-custom.json",
+              "sourceicon": f"https://raw.githubusercontent.com/{repo}/main/docs/brand/app-icon.png",
+              "message": "抖多个人自编译优化版软件源（未签名 IPA），需要自备证书签名安装。",
+              "payURL": "",
+              "unlockURL": "",
+              "apps": [
+                  {
+                      "name": "抖多",
+                      "bundleIdentifier": "me.rrmm.douduo",
+                      "type": "1",
+                      "version": ver,
+                      "versionDate": now,
+                      "versionDescription": f"DouDuo {ver}（自编译优化版）\n\n修复\n- 私信聊天：修复冷启动/陌生人会话及后台网页未解冻/DOM未挂载导致永久卡在「输入框连接中…」\n- 稳定性：修复直播 Gzip FEXTRA 解析、Protobuf 负值、边下边播溢出、视频 Fit/分屏除零、分享链接域名校验等 11 处边界漏洞\n\n优化\n- 分享链接解析提速 318x-715x，话题屏蔽提速 106x-165x，签名/缓存区间/历史环/缩略图去重与弹幕二分游标全面提速\n- 清理无引用死代码并简化复杂条件链",
+                      "subtitle": "原生 SwiftUI 第三方抖音客户端（自编译优化版）",
+                      "localizedDescription": "抖多个人自编译优化版（未签名 IPA），原生 SwiftUI，适配折叠屏、iPad 与普通 iPhone。",
+                      "lock": "0",
+                      "downloadURL": f"https://github.com/{repo}/releases/download/{tag}/{ipa}",
+                      "isLanZouCloud": "0",
+                      "iconURL": f"https://raw.githubusercontent.com/{repo}/main/docs/brand/app-icon.png",
+                      "tintColor": "FE2C55",
+                      "size": size,
+                  }
+              ],
+          }
+          out = pathlib.Path("docs/source/douduo-custom.json")
+          out.write_text(json.dumps(source, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          print("Wrote", out, "size=", size)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/source/douduo-custom.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(源): 更新自编译全能签软件源 v${VERSION} (build ${BUILD})"
+            git push origin HEAD:main
+          fi

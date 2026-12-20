@@ -19,11 +19,6 @@ extension DouyinBridge {
     }
 }
 
-struct DYRelatedQuery: Identifiable {
-    let word: String
-    var id: String { word }
-}
-
 /// 复用现有原生搜索、作者主页和网页登录组件。
 struct DYRelatedSearchScreen: View {
     let bridge: DouyinBridge

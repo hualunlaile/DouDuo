@@ -68,10 +68,11 @@ enum DYOfflineVideoStore {
     private static func records() -> [Record] {
         let fm = FileManager.default
         let folders = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        let decoder = JSONDecoder()
         return folders.compactMap { folder -> Record? in
             guard fm.fileExists(atPath: folder.appendingPathComponent("video.mp4").path),
                   let data = try? Data(contentsOf: folder.appendingPathComponent("video.json")),
-                  let record = try? JSONDecoder().decode(Record.self, from: data) else { return nil }
+                  let record = try? decoder.decode(Record.self, from: data) else { return nil }
             return record
         }
         .sorted { $0.savedAt < $1.savedAt }
@@ -145,7 +146,11 @@ enum DYOfflineVideoStore {
         let metadata = try JSONEncoder().encode(Record(video: video, savedAt: Date()))
         try metadata.write(to: ready.appendingPathComponent("video.json"))
         try Task.checkCancellation()
-        try fm.moveItem(at: ready, to: destination)
+        if fm.fileExists(atPath: destination.path) {
+            _ = try fm.replaceItemAt(destination, withItemAt: ready)
+        } else {
+            try fm.moveItem(at: ready, to: destination)
+        }
     }
 
     static func removeAll() -> Bool {

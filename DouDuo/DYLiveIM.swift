@@ -22,34 +22,48 @@ enum DYLivePB {
     }
 
     static func decode(_ d: Data) -> Fields? {
-        let b = [UInt8](d)
-        var out: Fields = [:]
-        var i = 0
-        func varint() -> UInt64? {
-            var shift: UInt64 = 0, v: UInt64 = 0
-            while i < b.count, shift <= 63 {
-                let x = b[i]; i += 1
-                v |= UInt64(x & 0x7f) << shift
-                if x & 0x80 == 0 { return v }
-                shift += 7
+        d.withUnsafeBytes { rawBuf -> Fields? in
+            let b = rawBuf.bindMemory(to: UInt8.self)
+            let count = b.count
+            var out: Fields = [:]
+            var i = 0
+            func varint() -> UInt64? {
+                var shift: UInt64 = 0, v: UInt64 = 0
+                while i < count, shift <= 63 {
+                    let x = b[i]; i &+= 1
+                    v |= UInt64(x & 0x7f) << shift
+                    if x & 0x80 == 0 { return v }
+                    shift &+= 7
+                }
+                return nil
             }
-            return nil
-        }
-        while i < b.count {
-            guard let key = varint() else { return nil }
-            let n = Int(key >> 3), wire = key & 7
-            guard n > 0 else { return nil }
-            switch wire {
-            case 0: guard let v = varint() else { return nil }; out[n, default: []].append(.int(v))
-            case 1: guard i + 8 <= b.count else { return nil }; out[n, default: []].append(.bytes(Data(b[i..<i + 8]))); i += 8
-            case 2:
-                guard let len = varint(), len <= UInt64(b.count - i) else { return nil }
-                out[n, default: []].append(.bytes(Data(b[i..<i + Int(len)]))); i += Int(len)
-            case 5: guard i + 4 <= b.count else { return nil }; out[n, default: []].append(.bytes(Data(b[i..<i + 4]))); i += 4
-            default: return nil
+            while i < count {
+                guard let key = varint() else { return nil }
+                let n = Int(key >> 3), wire = key & 7
+                guard n > 0 else { return nil }
+                switch wire {
+                case 0:
+                    guard let v = varint() else { return nil }
+                    out[n, default: []].append(.int(v))
+                case 1:
+                    guard count - i >= 8 else { return nil }
+                    out[n, default: []].append(.bytes(Data(bytes: rawBuf.baseAddress!.advanced(by: i), count: 8)))
+                    i &+= 8
+                case 2:
+                    guard let len = varint(), len <= UInt64(count - i) else { return nil }
+                    let nLen = Int(len)
+                    out[n, default: []].append(.bytes(nLen == 0 ? Data() : Data(bytes: rawBuf.baseAddress!.advanced(by: i), count: nLen)))
+                    i &+= nLen
+                case 5:
+                    guard count - i >= 4 else { return nil }
+                    out[n, default: []].append(.bytes(Data(bytes: rawBuf.baseAddress!.advanced(by: i), count: 4)))
+                    i &+= 4
+                default:
+                    return nil
+                }
             }
+            return out
         }
-        return out
     }
 
     /// 只描述结构（字段号:类型/长度），不含内容，供日志定位字段
@@ -78,31 +92,46 @@ extension DYLivePB.Fields {
 // MARK: - gzip
 
 enum DYGzip {
+    /// 单帧直播 IM 解压内存上限（防伪造 4GB ISIZE 触发 OOM 炸弹）
+    static let maxOutputBytes = 16 * 1024 * 1024
+
     static func isGzip(_ d: Data) -> Bool { d.count > 18 && d[d.startIndex] == 0x1f && d[d.startIndex + 1] == 0x8b }
 
     /// 解 gzip（RFC 1952）：跳过头部，剩下的原始 deflate 交给系统 Compression（COMPRESSION_ZLIB 就是原始 deflate）
     static func inflate(_ d: Data) -> Data? {
-        let b = [UInt8](d)
-        guard b.count > 18, b[0] == 0x1f, b[1] == 0x8b, b[2] == 8 else { return nil }
-        let flags = b[3]
-        var i = 10
-        if flags & 0x04 != 0 { guard i + 2 <= b.count else { return nil }; i += 2 + Int(b[i]) | Int(b[i + 1]) << 8 }
-        if flags & 0x08 != 0 { while i < b.count, b[i] != 0 { i += 1 }; i += 1 }
-        if flags & 0x10 != 0 { while i < b.count, b[i] != 0 { i += 1 }; i += 1 }
-        if flags & 0x02 != 0 { i += 2 }
-        guard i < b.count - 8 else { return nil }
-        let isize = Int(b[b.count - 4]) | Int(b[b.count - 3]) << 8 | Int(b[b.count - 2]) << 16 | Int(b[b.count - 1]) << 24
-        let deflated = Array(b[i..<(b.count - 8)])
-        #if canImport(Compression)
-        var capacity = max(isize, deflated.count * 4, 1024)
-        for _ in 0..<4 {
-            var out = [UInt8](repeating: 0, count: capacity)
-            let n = compression_decode_buffer(&out, capacity, deflated, deflated.count, nil, COMPRESSION_ZLIB)
-            if n > 0, n < capacity || n == isize { return Data(out[0..<n]) }
-            capacity *= 4
+        d.withUnsafeBytes { rawBuf -> Data? in
+            let b = rawBuf.bindMemory(to: UInt8.self)
+            let count = b.count
+            guard count > 18, b[0] == 0x1f, b[1] == 0x8b, b[2] == 8 else { return nil }
+            let flags = b[3]
+            var i = 10
+            if flags & 0x04 != 0 {
+                guard count - i >= 2 else { return nil }
+                let xlen = Int(b[i]) | (Int(b[i + 1]) << 8)
+                i += 2
+                guard count - i >= xlen else { return nil }
+                i += xlen
+            }
+            if flags & 0x08 != 0 { while i < count, b[i] != 0 { i += 1 }; guard i < count else { return nil }; i += 1 }
+            if flags & 0x10 != 0 { while i < count, b[i] != 0 { i += 1 }; guard i < count else { return nil }; i += 1 }
+            if flags & 0x02 != 0 { guard count - i >= 2 else { return nil }; i += 2 }
+            guard i < count - 8 else { return nil }
+            let deflatedLen = count - 8 - i
+            let isize = Int(b[count - 4]) | (Int(b[count - 3]) << 8) | (Int(b[count - 2]) << 16) | (Int(b[count - 1]) << 24)
+            let srcPtr = b.baseAddress!.advanced(by: i)
+            #if canImport(Compression)
+            let hinted = (isize > 0 && isize <= maxOutputBytes) ? isize : 0
+            var capacity = min(max(hinted, deflatedLen * 4, 1024), maxOutputBytes)
+            for _ in 0..<5 {
+                var out = [UInt8](repeating: 0, count: capacity)
+                let n = compression_decode_buffer(&out, capacity, srcPtr, deflatedLen, nil, COMPRESSION_ZLIB)
+                if n > 0, n < capacity || (hinted > 0 && n == hinted) { return Data(out[0..<n]) }
+                if capacity >= maxOutputBytes { return nil }
+                capacity = min(capacity * 4, maxOutputBytes)
+            }
+            #endif
+            return nil
         }
-        #endif
-        return nil
     }
 }
 
@@ -176,6 +205,12 @@ enum DYLiveIM {
         return (out, methods, stats)
     }
 
+    @inline(__always)
+    private static func safePositiveInt(_ raw: UInt64) -> Int {
+        let signed = Int64(bitPattern: raw)
+        return signed > 0 ? Int(clamping: signed) : 0
+    }
+
     /// 头部状态（2026-11-28 真实数据核对过字段号）：
     /// - WebcastLikeMessage 3 = 本场点赞总数
     /// - WebcastRoomStatsMessage 5 / WebcastRoomUserSeqMessage 3 = 在线人数
@@ -183,14 +218,14 @@ enum DYLiveIM {
     static func roomStats(method: String, _ p: DYLivePB.Fields) -> DYLiveRoomStats? {
         switch method {
         case "WebcastLikeMessage":
-            let total = p.int(3)
-            return total > 0 ? DYLiveRoomStats(likeTotal: Int(total)) : nil
+            let total = safePositiveInt(p.int(3))
+            return total > 0 ? DYLiveRoomStats(likeTotal: total) : nil
         case "WebcastRoomStatsMessage":
-            let n = p.int(5)
-            return n > 0 ? DYLiveRoomStats(online: Int(n)) : nil
+            let n = safePositiveInt(p.int(5))
+            return n > 0 ? DYLiveRoomStats(online: n) : nil
         case "WebcastRoomUserSeqMessage":
-            let n = p.int(3)
-            return n > 0 ? DYLiveRoomStats(online: Int(n)) : nil
+            let n = safePositiveInt(p.int(3))
+            return n > 0 ? DYLiveRoomStats(online: n) : nil
         case "WebcastRoomRankMessage":
             let avatars = p.subs(2).compactMap { imageURL($0.sub(1)?.sub(9)) }
             return DYLiveRoomStats(topViewers: Array(avatars.prefix(3)))
@@ -224,7 +259,8 @@ enum DYLiveIM {
         case "WebcastChatMessage":
             let text = p.string(3)
             guard !text.isEmpty else { return nil }
-            return DYLiveIMEvent(id: id, kind: .chat, user: nickname(p.sub(2)), text: text, badges: badges(p.sub(2)))
+            let user = p.sub(2)
+            return DYLiveIMEvent(id: id, kind: .chat, user: nickname(user), text: text, badges: badges(user))
         case "WebcastEmojiChatMessage":
             // emojiContent（Text，field 4）里的图片片段；没有就用 defaultContent（field 5）
             let pieces = p.sub(4)?.subs(4) ?? []
@@ -234,7 +270,7 @@ enum DYLiveIM {
             let gift = p.sub(15)
             let name = gift?.string(16) ?? ""
             let user = p.sub(7)
-            let count = Int(max(p.int(29), p.int(5), p.int(6), 1))
+            let count = max(safePositiveInt(p.int(29)), safePositiveInt(p.int(5)), safePositiveInt(p.int(6)), 1)
             // 连击：同一个人、同一个礼物、同一组（groupId field 11）合成一条，个数往上加
             let key = "gift:\(user?.int(1) ?? 0):\(p.int(2)):\(p.int(11))"
             return DYLiveIMEvent(id: key, kind: .gift, user: nickname(user), text: "送出了 \(name.isEmpty ? "礼物" : name)",
@@ -268,18 +304,58 @@ enum DYLiveIM {
 
     /// 并进已有列表：礼物连击更新同一条（个数取大的、挪到最后）；其它按 id 去重。只留最近 limit 条。
     static func merge(_ list: [DYLiveIMEvent], _ new: [DYLiveIMEvent], limit: Int = 60) -> [DYLiveIMEvent] {
-        var out = list
-        for e in new {
-            if let i = out.firstIndex(where: { $0.id == e.id }) {
-                guard e.kind == .gift else { continue }
-                var g = out.remove(at: i)
-                g.count = max(g.count, e.count)
-                out.append(g)
-            } else {
-                out.append(e)
+        guard limit > 0 else { return [] }
+        if new.isEmpty { return list.count > limit ? Array(list.suffix(limit)) : list }
+        let totalEst = list.count + new.count
+        if totalEst <= 96 {
+            var out = list
+            out.reserveCapacity(totalEst)
+            for e in new {
+                if let i = out.firstIndex(where: { $0.id == e.id }) {
+                    guard e.kind == .gift else { continue }
+                    var g = out.remove(at: i)
+                    g.count = max(g.count, e.count)
+                    out.append(g)
+                } else {
+                    out.append(e)
+                }
+            }
+            if out.count > limit { out.removeFirst(out.count - limit) }
+            return out
+        }
+        var slots: [DYLiveIMEvent?] = []
+        slots.reserveCapacity(totalEst)
+        var indexByID: [String: Int] = Dictionary(minimumCapacity: totalEst)
+        for e in list {
+            if indexByID[e.id] == nil {
+                indexByID[e.id] = slots.count
+                slots.append(e)
             }
         }
-        return Array(out.suffix(limit))
+        var alive = slots.count
+        for e in new {
+            if let idx = indexByID[e.id] {
+                guard e.kind == .gift, var existing = slots[idx] else { continue }
+                existing.count = max(existing.count, e.count)
+                slots[idx] = nil
+                indexByID[e.id] = slots.count
+                slots.append(existing)
+            } else {
+                indexByID[e.id] = slots.count
+                slots.append(e)
+                alive += 1
+            }
+        }
+        let drop = max(0, alive - limit)
+        var out: [DYLiveIMEvent] = []
+        out.reserveCapacity(min(alive, limit))
+        var skipped = 0
+        for item in slots {
+            guard let item else { continue }
+            if skipped < drop { skipped += 1; continue }
+            out.append(item)
+        }
+        return out
     }
 }
 

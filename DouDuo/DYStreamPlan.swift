@@ -54,31 +54,86 @@ enum DYStreamPlan {
 
     // MARK: 区间
 
+    @inline(__always)
+    private static func satAdd(_ base: Int64, _ delta: Int64, limit: Int64 = Int64.max) -> Int64 {
+        guard limit > 0 else { return 0 }
+        let clampedBase = min(max(0, base), limit)
+        guard delta > 0 else { return clampedBase }
+        let room = limit - clampedBase
+        return delta >= room ? limit : clampedBase + delta
+    }
+
+    @inline(__always)
+    private static func satOffset(_ base: Int64, bytes: Double, total: Int64) -> Int64 {
+        guard total > 0 else { return 0 }
+        let start = min(max(0, base), total)
+        guard bytes.isFinite, bytes > 0 else { return start }
+        let room = total - start
+        if bytes >= Double(room) { return total }
+        return start + Int64(bytes)
+    }
+
     /// 合并后的有序不重叠区间 [lower, upper)
     static func insert(_ r: Range<Int64>, into ranges: [Range<Int64>]) -> [Range<Int64>] {
         guard !r.isEmpty else { return ranges }
-        var out: [Range<Int64>] = []
-        var cur = r
-        for x in ranges {
-            if x.upperBound < cur.lowerBound || x.lowerBound > cur.upperBound {
-                out.append(x)
-            } else {
-                cur = min(x.lowerBound, cur.lowerBound)..<max(x.upperBound, cur.upperBound)
-            }
+        let n = ranges.count
+        if n == 0 { return [r] }
+        // 顺序下载 >95% 命中尾部追加/贴边合并，O(1) 零重排
+        let last = ranges[n - 1]
+        if r.lowerBound > last.upperBound {
+            var out = ranges
+            out.append(r)
+            return out
         }
-        out.append(cur)
-        return out.sorted { $0.lowerBound < $1.lowerBound }
+        if r.lowerBound >= last.lowerBound {
+            if r.upperBound <= last.upperBound { return ranges }
+            var out = ranges
+            out[n - 1] = last.lowerBound..<r.upperBound
+            return out
+        }
+        // 二分找首个 upperBound >= r.lowerBound 的区间下标 lo
+        var lo = 0, hiSearch = n
+        while lo < hiSearch {
+            let mid = lo &+ ((hiSearch &- lo) >> 1)
+            if ranges[mid].upperBound < r.lowerBound { lo = mid &+ 1 } else { hiSearch = mid }
+        }
+        // 二分找首个 lowerBound > r.upperBound 的区间下标 hi
+        var hi = lo, hiEnd = n
+        while hi < hiEnd {
+            let mid = hi &+ ((hiEnd &- hi) >> 1)
+            if ranges[mid].lowerBound <= r.upperBound { hi = mid &+ 1 } else { hiEnd = mid }
+        }
+        let mergedLower = lo < hi ? min(r.lowerBound, ranges[lo].lowerBound) : r.lowerBound
+        let mergedUpper = lo < hi ? max(r.upperBound, ranges[hi &- 1].upperBound) : r.upperBound
+        let merged = mergedLower..<mergedUpper
+        var out: [Range<Int64>] = []
+        out.reserveCapacity(n &- (hi &- lo) &+ 1)
+        if lo > 0 { out.append(contentsOf: ranges[0..<lo]) }
+        out.append(merged)
+        if hi < n { out.append(contentsOf: ranges[hi..<n]) }
+        return out
     }
 
-    /// 从 offset 起本地连续有多少字节
+    /// 从 offset 起本地连续有多少字节（O(log N) 二分）
     static func contiguous(from offset: Int64, in ranges: [Range<Int64>]) -> Int64 {
-        for r in ranges where r.contains(offset) { return r.upperBound - offset }
-        return 0
+        var lo = 0, hi = ranges.count
+        while lo < hi {
+            let mid = lo &+ ((hi &- lo) >> 1)
+            if ranges[mid].upperBound <= offset { lo = mid &+ 1 } else { hi = mid }
+        }
+        guard lo < ranges.count else { return 0 }
+        let r = ranges[lo]
+        return r.lowerBound <= offset ? r.upperBound - offset : 0
     }
 
-    /// offset 之后第一个已缓存区间的起点（没有返回 nil）——网络只取到这里为止，后面本地有
+    /// offset 之后第一个已缓存区间的起点（没有返回 nil）——网络只取到这里为止，后面本地有（O(log N) 二分）
     static func nextCachedStart(after offset: Int64, in ranges: [Range<Int64>]) -> Int64? {
-        ranges.first { $0.lowerBound > offset }?.lowerBound
+        var lo = 0, hi = ranges.count
+        while lo < hi {
+            let mid = lo &+ ((hi &- lo) >> 1)
+            if ranges[mid].lowerBound <= offset { lo = mid &+ 1 } else { hi = mid }
+        }
+        return lo < ranges.count ? ranges[lo].lowerBound : nil
     }
 
     static func covered(_ ranges: [Range<Int64>]) -> Int64 {
@@ -97,37 +152,53 @@ enum DYStreamPlan {
         var mediaStart: Int64
         var duration: Double
 
+        private var safeTotal: Int64 { max(0, total) }
+        private var safeMediaStart: Int64 { min(max(0, mediaStart), safeTotal) }
+
         var bytesPerSecond: Double {
-            let d = duration > 0.5 ? duration : 60
-            return Double(max(total - mediaStart, 1)) / d
+            let d = (duration.isFinite && duration > 0.5) ? duration : 60
+            return Double(max(safeTotal - safeMediaStart, 1)) / d
         }
 
         func offset(at seconds: Double) -> Int64 {
-            let t = max(0, seconds)
-            return min(total, mediaStart + Int64(bytesPerSecond * t))
+            guard seconds.isFinite, seconds > 0 else { return safeMediaStart }
+            return DYStreamPlan.satOffset(safeMediaStart, bytes: bytesPerSecond * seconds, total: safeTotal)
         }
     }
 
     /// 播放位置驱动的上限：当前条 = 位置 + 前瞻；非当前条 = 开头 head 秒
     static func horizon(shape: Shape, playhead: Double?, current: Bool, cellular: Bool) -> Int64 {
+        let total = max(0, shape.total)
+        guard total > 0 else { return 0 }
+        let mediaStart = min(max(0, shape.mediaStart), total)
         let head = cellular ? headSecondsCellular : headSecondsWiFi
         let ahead = Self.lookahead(duration: shape.duration, cellular: cellular)
-        let seconds = current ? max(head, (playhead ?? 0) + ahead) : head
+        let validPlayhead = (playhead.flatMap { $0.isFinite ? max(0, $0) : nil }) ?? 0
+        let seconds = current ? max(head, validPlayhead + ahead) : head
         let byTime = shape.offset(at: seconds)
-        return min(shape.total, max(byTime, shape.mediaStart + max(minimumHeadBytes, minimumMediaBytes)))
+        let minFloor = satAdd(mediaStart, max(minimumHeadBytes, minimumMediaBytes), limit: total)
+        return min(total, max(byTime, minFloor))
     }
 
     static func pickResolution(_ available: [Int], target: Int) -> Int? {
-        let usable = available.filter { $0 > 0 }
-        return usable.filter { $0 <= target }.max() ?? usable.min()
+        var bestBelow: Int?
+        var lowest: Int?
+        for r in available where r > 0 {
+            if r <= target {
+                if bestBelow == nil || r > bestBelow! { bestBelow = r }
+            }
+            if lowest == nil || r < lowest! { lowest = r }
+        }
+        return bestBelow ?? lowest
     }
 
     static func topUp(base: Int64, fedEnd: Int64?, buffered: Double?, shape: Shape, cellular: Bool) -> Int64 {
+        let total = max(0, shape.total)
         guard let fedEnd, let buffered, buffered.isFinite else { return base }
         let short = Self.lookahead(duration: shape.duration, cellular: cellular) - max(0, buffered)
         guard short > 0 else { return base }
-        let extra = fedEnd + Int64(shape.bytesPerSecond * short * 1.2)
-        return min(shape.total, max(base, extra))
+        let extra = satOffset(fedEnd, bytes: shape.bytesPerSecond * short * 1.2, total: total)
+        return min(total, max(base, extra))
     }
 
     /// 播放器自己的缓冲还剩不到这么多秒，才在前瞻之外按需放开一小段
@@ -143,8 +214,12 @@ enum DYStreamPlan {
 
     /// 跳着读（拖进度 / 尾部 moov）给的临时窗口
     static func jumpWindow(from start: Int64, shape: Shape) -> Range<Int64> {
-        let bytes = max(Int64(shape.bytesPerSecond * jumpWindowSeconds), 1024 * 1024)
-        return start..<min(shape.total, start + bytes)
+        let total = max(0, shape.total)
+        let clampedStart = min(max(0, start), total)
+        let minBytes = Double(1024 * 1024)
+        let targetBytes = max(shape.bytesPerSecond * jumpWindowSeconds, minBytes)
+        let end = satOffset(clampedStart, bytes: targetBytes, total: total)
+        return clampedStart..<end
     }
 
     /// 某个字节位置能不能下：在播放上限内，或者落在某个跳读窗口里
@@ -153,7 +228,7 @@ enum DYStreamPlan {
     static func allowedEnd(for offset: Int64, horizon: Int64, windows: [Range<Int64>]) -> Int64 {
         var end = horizon
         for w in windows where w.lowerBound <= offset && offset < w.upperBound {
-            end = max(end, w.upperBound, offset + minFetchBytes)
+            end = max(end, w.upperBound, satAdd(offset, minFetchBytes))
         }
         return end
     }
@@ -161,11 +236,13 @@ enum DYStreamPlan {
     /// 下一段网络请求的范围：从 need 开始，到「下一个已缓存区间 / 允许上限 / 单次上限 / 文件尾」为止
     static func nextFetch(need: Int64, ranges: [Range<Int64>], total: Int64?, allowed: Int64) -> Range<Int64>? {
         guard let total else { return need == 0 ? 0..<probeBytes : nil }
+        guard total > 0, need >= 0 else { return nil }
         var start = need
         // 跳过本地已有的
-        start += contiguous(from: start, in: ranges)
+        let cont = contiguous(from: start, in: ranges)
+        start = satAdd(start, cont, limit: total)
         guard start < total, start < allowed else { return nil }
-        var end = min(total, allowed, start + chunkBytes)
+        var end = min(total, allowed, satAdd(start, chunkBytes, limit: total))
         let next = nextCachedStart(after: start, in: ranges)
         if let next { end = min(end, next) }
         guard end > start else { return nil }
@@ -181,23 +258,36 @@ enum DYStreamPlan {
     /// - moov 在前（抖音绝大多数）：返回 moov 结束的位置——不需要真的读到 mdat 头，开头一段数据就能算出来；
     /// - mdat 在前（moov 在文件尾）：返回 mdat 头之后，尾部 moov 由「跳读窗口」去取。
     static func mediaStart(total: Int64, read: (Int64, Int) -> Data?) -> Int64? {
+        guard total >= 8 else { return nil }
         var offset: Int64 = 0
         for _ in 0..<16 {
-            guard offset + 8 <= total, let h = read(offset, 16), h.count >= 8 else { return nil }
-            var size = Int64(h.prefix(4).reduce(UInt64(0)) { $0 << 8 | UInt64($1) })
-            let type = String(decoding: h[h.startIndex + 4..<h.startIndex + 8], as: UTF8.self)
-            var header: Int64 = 8
-            if size == 1 {
+            guard offset >= 0, total - offset >= 8, let h = read(offset, 16), h.count >= 8 else { return nil }
+            let remaining = UInt64(total - offset)
+            let b0 = h.startIndex
+            var rawSize = (UInt64(h[b0]) << 24) | (UInt64(h[b0 + 1]) << 16) | (UInt64(h[b0 + 2]) << 8) | UInt64(h[b0 + 3])
+            let t0 = h[b0 + 4], t1 = h[b0 + 5], t2 = h[b0 + 6], t3 = h[b0 + 7]
+            var header: UInt64 = 8
+            if rawSize == 1 {
                 guard h.count >= 16 else { return nil }
-                size = Int64(h[h.startIndex + 8..<h.startIndex + 16].reduce(UInt64(0)) { $0 << 8 | UInt64($1) })
+                rawSize = (UInt64(h[b0 + 8]) << 56) | (UInt64(h[b0 + 9]) << 48)
+                    | (UInt64(h[b0 + 10]) << 40) | (UInt64(h[b0 + 11]) << 32)
+                    | (UInt64(h[b0 + 12]) << 24) | (UInt64(h[b0 + 13]) << 16)
+                    | (UInt64(h[b0 + 14]) << 8) | UInt64(h[b0 + 15])
                 header = 16
-            } else if size == 0 {
-                size = total - offset
+            } else if rawSize == 0 {
+                rawSize = remaining
             }
-            guard size >= header else { return nil }
-            if type == "moov" { return min(total, offset + size) }
-            if type == "mdat" { return offset + header }
-            offset += size
+            guard rawSize >= header else { return nil }
+            // "moov" = 0x6D 0x6F 0x6F 0x76
+            if t0 == 0x6D && t1 == 0x6F && t2 == 0x6F && t3 == 0x76 {
+                return rawSize >= remaining ? total : offset + Int64(rawSize)
+            }
+            // "mdat" = 0x6D 0x64 0x61 0x74
+            if t0 == 0x6D && t1 == 0x64 && t2 == 0x61 && t3 == 0x74 {
+                return header >= remaining ? total : offset + Int64(header)
+            }
+            guard rawSize <= remaining else { return nil }
+            offset += Int64(rawSize)
         }
         return nil
     }

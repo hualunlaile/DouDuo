@@ -5,65 +5,100 @@ import Foundation
 
 /// SM3 256 位哈希，与抖音网页签名器逐字节一致。
 enum DYSm3 {
-    private static let iv: [UInt32] = [
-        0x7380166f, 0x4914b2b9, 0x172442d7, 0xda8a0600,
-        0xa96f30bc, 0x163138aa, 0xe38dee4d, 0xb0fb0e4e,
-    ]
-
     @inline(__always) private static func rotl(_ x: UInt32, _ n: UInt32) -> UInt32 {
         let s = n & 31
         return s == 0 ? x : (x << s) | (x >> (32 - s))
     }
 
     static func hash(_ data: [UInt8]) -> [UInt8] {
-        var reg = iv
-        let bitLen = UInt64(data.count) * 8
-        let total = ((data.count + 8) / 64 + 1) * 64
-        var buf = [UInt8](repeating: 0, count: total)
-        buf.replaceSubrange(0..<data.count, with: data)
-        buf[data.count] = 0x80
-        for i in 0..<8 { buf[total - 8 + i] = UInt8(truncatingIfNeeded: bitLen >> (56 - 8 * UInt64(i))) }
-        var w = [UInt32](repeating: 0, count: 68)
-        var w1 = [UInt32](repeating: 0, count: 64)
-        var off = 0
-        while off < total {
-            for i in 0..<16 {
-                let p = off + i * 4
-                w[i] = UInt32(buf[p]) << 24 | UInt32(buf[p + 1]) << 16 | UInt32(buf[p + 2]) << 8 | UInt32(buf[p + 3])
+        var r0: UInt32 = 0x7380166f, r1: UInt32 = 0x4914b2b9, r2: UInt32 = 0x172442d7, r3: UInt32 = 0xda8a0600
+        var r4: UInt32 = 0xa96f30bc, r5: UInt32 = 0x163138aa, r6: UInt32 = 0xe38dee4d, r7: UInt32 = 0xb0fb0e4e
+        let count = data.count
+        let bitLen = UInt64(count) &* 8
+        let total = ((count + 8) / 64 + 1) * 64
+
+        withUnsafeTemporaryAllocation(of: UInt32.self, capacity: 68) { w in
+            withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 128) { tail in
+                @inline(__always)
+                func compress(_ blk: UnsafePointer<UInt8>) {
+                    for i in 0..<16 {
+                        let p = i &* 4
+                        w[i] = (UInt32(blk[p]) << 24) | (UInt32(blk[p &+ 1]) << 16)
+                            | (UInt32(blk[p &+ 2]) << 8) | UInt32(blk[p &+ 3])
+                    }
+                    for i in 16..<68 {
+                        var a = w[i &- 16] ^ w[i &- 9] ^ rotl(w[i &- 3], 15)
+                        a = a ^ rotl(a, 15) ^ rotl(a, 23)
+                        w[i] = a ^ rotl(w[i &- 13], 7) ^ w[i &- 6]
+                    }
+                    var a = r0, b = r1, c = r2, d = r3
+                    var e = r4, f = r5, g = r6, h = r7
+                    for j in 0..<16 {
+                        let rotA = rotl(a, 12)
+                        let ss1 = rotl(rotA &+ e &+ rotl(0x79cc4519, UInt32(j)), 7)
+                        let ss2 = ss1 ^ rotA
+                        let wj = w[j]
+                        let tt1 = (a ^ b ^ c) &+ d &+ ss2 &+ (wj ^ w[j &+ 4])
+                        let tt2 = (e ^ f ^ g) &+ h &+ ss1 &+ wj
+                        d = c; c = rotl(b, 9); b = a; a = tt1
+                        h = g; g = rotl(f, 19); f = e
+                        e = tt2 ^ rotl(tt2, 9) ^ rotl(tt2, 17)
+                    }
+                    for j in 16..<64 {
+                        let rotA = rotl(a, 12)
+                        let ss1 = rotl(rotA &+ e &+ rotl(0x7a879d8a, UInt32(j)), 7)
+                        let ss2 = ss1 ^ rotA
+                        let wj = w[j]
+                        let tt1 = ((a & b) | (a & c) | (b & c)) &+ d &+ ss2 &+ (wj ^ w[j &+ 4])
+                        let tt2 = ((e & f) | (~e & g)) &+ h &+ ss1 &+ wj
+                        d = c; c = rotl(b, 9); b = a; a = tt1
+                        h = g; g = rotl(f, 19); f = e
+                        e = tt2 ^ rotl(tt2, 9) ^ rotl(tt2, 17)
+                    }
+                    r0 ^= a; r1 ^= b; r2 ^= c; r3 ^= d
+                    r4 ^= e; r5 ^= f; r6 ^= g; r7 ^= h
+                }
+
+                let fullBlocks = count & ~63
+                data.withUnsafeBufferPointer { src in
+                    if let base = src.baseAddress {
+                        var off = 0
+                        while off < fullBlocks {
+                            compress(base.advanced(by: off))
+                            off &+= 64
+                        }
+                        let rem = count &- fullBlocks
+                        let tailLen = total &- fullBlocks
+                        tail.initialize(repeating: 0)
+                        if rem > 0 {
+                            tail.baseAddress!.update(from: base.advanced(by: fullBlocks), count: rem)
+                        }
+                        tail[rem] = 0x80
+                        for i in 0..<8 {
+                            tail[tailLen &- 8 &+ i] = UInt8(truncatingIfNeeded: bitLen >> (56 &- 8 &* UInt64(i)))
+                        }
+                        compress(tail.baseAddress!)
+                        if tailLen == 128 { compress(tail.baseAddress!.advanced(by: 64)) }
+                    } else {
+                        tail.initialize(repeating: 0)
+                        tail[0] = 0x80
+                        compress(tail.baseAddress!)
+                    }
+                }
             }
-            for i in 16..<68 {
-                var a = w[i - 16] ^ w[i - 9] ^ rotl(w[i - 3], 15)
-                a = a ^ rotl(a, 15) ^ rotl(a, 23)
-                w[i] = a ^ rotl(w[i - 13], 7) ^ w[i - 6]
-            }
-            for i in 0..<64 { w1[i] = w[i] ^ w[i + 4] }
-            var a = reg[0], b = reg[1], c = reg[2], d = reg[3]
-            var e = reg[4], f = reg[5], g = reg[6], h = reg[7]
-            for j in 0..<64 {
-                let t: UInt32 = j < 16 ? 0x79cc4519 : 0x7a879d8a
-                let ss1 = rotl(rotl(a, 12) &+ e &+ rotl(t, UInt32(j)), 7)
-                let ss2 = ss1 ^ rotl(a, 12)
-                let ff = j < 16 ? (a ^ b ^ c) : ((a & b) | (a & c) | (b & c))
-                let gg = j < 16 ? (e ^ f ^ g) : ((e & f) | (~e & g))
-                let tt1 = ff &+ d &+ ss2 &+ w1[j]
-                let tt2 = gg &+ h &+ ss1 &+ w[j]
-                d = c; c = rotl(b, 9); b = a; a = tt1
-                h = g; g = rotl(f, 19); f = e
-                e = tt2 ^ rotl(tt2, 9) ^ rotl(tt2, 17)
-            }
-            reg[0] ^= a; reg[1] ^= b; reg[2] ^= c; reg[3] ^= d
-            reg[4] ^= e; reg[5] ^= f; reg[6] ^= g; reg[7] ^= h
-            off += 64
         }
-        var out = [UInt8](repeating: 0, count: 32)
-        for i in 0..<8 {
-            let v = reg[i]
-            out[i * 4] = UInt8(truncatingIfNeeded: v >> 24)
-            out[i * 4 + 1] = UInt8(truncatingIfNeeded: v >> 16)
-            out[i * 4 + 2] = UInt8(truncatingIfNeeded: v >> 8)
-            out[i * 4 + 3] = UInt8(truncatingIfNeeded: v)
+
+        return [UInt8](unsafeUninitializedCapacity: 32) { out, outCount in
+            @inline(__always) func store(_ idx: Int, _ v: UInt32) {
+                out[idx] = UInt8(truncatingIfNeeded: v >> 24)
+                out[idx &+ 1] = UInt8(truncatingIfNeeded: v >> 16)
+                out[idx &+ 2] = UInt8(truncatingIfNeeded: v >> 8)
+                out[idx &+ 3] = UInt8(truncatingIfNeeded: v)
+            }
+            store(0, r0); store(4, r1); store(8, r2); store(12, r3)
+            store(16, r4); store(20, r5); store(24, r6); store(28, r7)
+            outCount = 32
         }
-        return out
     }
 
     static func twice(_ data: [UInt8]) -> [UInt8] { hash(hash(data)) }
@@ -90,28 +125,75 @@ enum DYABogus {
         65, 46, 36, 24, 60, 32, 79, 80, 84, 85,
     ]
 
+    private static let xorIndices: [Int] = [
+        24, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 38, 39, 40, 41, 42, 43, 44, 45,
+        46, 47, 48, 49, 51, 52, 53, 55, 56, 57, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68,
+        69, 70, 71, 72, 73, 74, 79, 80, 84, 85,
+    ]
+
+    /// 缓存 UA 对应的 SM3(base64(rc4(ua))) 摘要字节，避免每次 API 请求重复计算
+    private static let uaCacheLock = NSLock()
+    nonisolated(unsafe) private static var cachedUA: String?
+    nonisolated(unsafe) private static var cachedU21_11: Int = 0
+    nonisolated(unsafe) private static var cachedU21_21: Int = 0
+
+    private static func uaDigestBytes(_ userAgent: String) -> (Int, Int) {
+        uaCacheLock.lock()
+        if cachedUA == userAgent {
+            let pair = (cachedU21_11, cachedU21_21)
+            uaCacheLock.unlock()
+            return pair
+        }
+        uaCacheLock.unlock()
+        let rc = rc4([0, 129, 14], Array(userAgent.trimmingCharacters(in: .whitespaces).utf8))
+        let uaEncode = base64(rc, table: s3)
+        let u21 = DYSm3.hash(Array(uaEncode.utf8))
+        let pair = (Int(u21[11]), Int(u21[21]))
+        uaCacheLock.lock()
+        cachedUA = userAgent
+        cachedU21_11 = pair.0
+        cachedU21_21 = pair.1
+        uaCacheLock.unlock()
+        return pair
+    }
+
     static func rc4(_ key: [UInt8], _ text: [UInt8]) -> [UInt8] {
-        var s = [Int](repeating: 0, count: 256)
-        var k = [Int](repeating: 0, count: 256)
-        for i in 0..<256 { s[i] = 255 - i; k[i] = Int(key[i % key.count]) }
-        var j = 0
-        for i in 0..<256 {
-            j = (j * s[i] + j + k[i]) % 256
-            s.swapAt(i, j)
+        guard !key.isEmpty else { return text }
+        let keyLen = key.count
+        return [UInt8](unsafeUninitializedCapacity: text.count) { out, outCount in
+            withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 256) { s in
+                for i in 0..<256 { s[i] = UInt8(255 &- i) }
+                var j: UInt8 = 0
+                var ki = 0
+                for i in 0..<256 {
+                    let si = s[i]
+                    j = j &* si &+ j &+ key[ki]
+                    ki &+= 1
+                    if ki == keyLen { ki = 0 }
+                    let ji = Int(j)
+                    s[i] = s[ji]
+                    s[ji] = si
+                }
+                var i: UInt8 = 0
+                j = 0
+                for n in 0..<text.count {
+                    i &+= 1
+                    let ii = Int(i)
+                    let si = s[ii]
+                    j &+= si
+                    let ji = Int(j)
+                    let sj = s[ji]
+                    s[ii] = sj
+                    s[ji] = si
+                    out[n] = text[n] ^ s[Int(si &+ sj)]
+                }
+            }
+            outCount = text.count
         }
-        var out = [UInt8](repeating: 0, count: text.count)
-        var i = 0
-        j = 0
-        for n in 0..<text.count {
-            i = (i + 1) % 256
-            j = (j + s[i]) % 256
-            s.swapAt(i, j)
-            out[n] = text[n] ^ UInt8(s[(s[i] + s[j]) % 256])
-        }
-        return out
     }
 
     static func base64(_ data: [UInt8], table: [UInt8]) -> String {
+        guard table.count >= 64 else { return "" }
         var out = [UInt8]()
         out.reserveCapacity(data.count * 4 / 3 + 4)
         var i = 0
@@ -138,7 +220,7 @@ enum DYABogus {
         var xi = 0, i = 0
         while i < u88.count {
             if i + 2 < u88.count {
-                let r = x[xi] & 0xff; xi += 1
+                let r = (xi < x.count ? x[xi] : 0) & 0xff; xi += 1
                 out.append(UInt8(truncatingIfNeeded: (r & 145) | (u88[i] & 110)))
                 out.append(UInt8(truncatingIfNeeded: (r & 66) | (u88[i + 1] & 189)))
                 out.append(UInt8(truncatingIfNeeded: (r & 44) | (u88[i + 2] & 211)))
@@ -157,12 +239,10 @@ enum DYABogus {
         let salted = query.hasSuffix(salt)
         let u18 = DYSm3.twice(Array((salted ? query : query + salt).utf8))
         let u19 = DYSm3.twice(Array((form + salt).utf8))
-        let rc = rc4([0, 129, 14], Array(userAgent.trimmingCharacters(in: .whitespaces).utf8))
-        let uaEncode = base64(rc, table: s3)
-        let u21 = DYSm3.hash(Array(uaEncode.utf8))
+        let (u21_11, u21_21) = uaDigestBytes(userAgent)
 
         let u16 = 129
-        let ink = now - 1
+        let ink = now &- 1
         var u = [Int](repeating: 0, count: 88)
         u[8] = pageID
         u[9] = aid
@@ -172,9 +252,9 @@ enum DYABogus {
         u[17] = 14
         u[22] = Int(Int32(truncatingIfNeeded: ink))
         u[24] = 41
-        u[26] = Int(Int32(truncatingIfNeeded: (now - 1721836800000) / 1000 / 60 / 60 / 24 / 14))
+        u[26] = Int(Int32(truncatingIfNeeded: (now &- 1721836800000) / 1000 / 60 / 60 / 24 / 14))
         u[27] = 6
-        u[28] = Int((now - enterPageTs + 3) & 255)
+        u[28] = Int((now &- enterPageTs &+ 3) & 255)
         u[29] = Int(now & 255)
         u[30] = Int((now >> 8) & 255)
         u[31] = Int((now >> 16) & 255)
@@ -195,8 +275,8 @@ enum DYABogus {
         u[52] = Int(u19[10])
         u[53] = Int(u19[19])
         u[55] = Int(u19[4])
-        u[56] = Int(u21[11])
-        u[57] = Int(u21[21])
+        u[56] = u21_11
+        u[57] = u21_21
         u[59] = 12
         u[60] = Int(ink & 255)
         u[61] = Int((ink >> 8) & 255)
@@ -218,21 +298,19 @@ enum DYABogus {
         u[78] = envCodes.count
         u[79] = u[78] & 255
         u[80] = (u[78] >> 8) & 255
-        let tail = "\((now + 3) & 255),"
+        let tail = "\((now &+ 3) & 255),"
         let tailCodes = tail.unicodeScalars.map { Int($0.value) & 0xff }
         u[83] = tailCodes.count
         u[84] = u[83] & 255
         u[85] = (u[83] >> 8) & 255
 
-        var x = u86[0]
-        for i in 1..<8 { x ^= u86[i] }
-        for idx in [24, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 38, 39, 40, 41, 42, 43, 44, 45,
-                    46, 47, 48, 49, 51, 52, 53, 55, 56, 57, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68,
-                    69, 70, 71, 72, 73, 74, 79, 80, 84, 85] { x ^= u[idx] }
+        var x = 0
+        for i in 0..<min(8, u86.count) { x ^= u86[i] }
+        for idx in xorIndices { x ^= u[idx] }
         u[87] = x & 255
 
         var out = [Int]()
-        out.reserveCapacity(96)
+        out.reserveCapacity(max(96, 51 + envCodes.count + tailCodes.count))
         for idx in tlist { out.append(u[idx]) }
         out += envCodes
         out += tailCodes

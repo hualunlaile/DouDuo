@@ -102,8 +102,8 @@ final class DYChatComposerModel: ObservableObject {
             } else if snapshot.text.hasPrefix(acknowledgedText) {
                 let inserted = String(snapshot.text.dropFirst(acknowledgedText.count))
                 let nsText = text as NSString
-                let start = min(emojiSelection.location, nsText.length)
-                let length = min(emojiSelection.length, nsText.length - start)
+                let start = max(0, min(emojiSelection.location, nsText.length))
+                let length = max(0, min(emojiSelection.length, nsText.length - start))
                 replaceLocalText(nsText.replacingCharacters(in: NSRange(location: start, length: length), with: inserted))
                 acknowledgedText = snapshot.text
             }
@@ -153,8 +153,8 @@ final class DYChatComposerModel: ObservableObject {
     func insert(_ token: String) {
         guard ready, !working else { return }
         let ns = text as NSString
-        let start = min(selection.location, ns.length)
-        let length = min(selection.length, ns.length - start)
+        let start = max(0, min(selection.location, ns.length))
+        let length = max(0, min(selection.length, ns.length - start))
         text = ns.replacingCharacters(in: NSRange(location: start, length: length), with: token)
         selection = NSRange(location: start + (token as NSString).length, length: 0)
         emojiSelection = nil

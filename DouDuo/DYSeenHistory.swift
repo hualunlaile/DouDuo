@@ -15,7 +15,10 @@ final class DYSeenHistory: @unchecked Sendable {
 
     private let lock = NSLock()
     private var scope = ""
-    private var order: [String] = []
+    private var lastRawUID: String?
+    /// 定长环形队列（满 cap 后 O(1) 覆盖最旧项，彻底消除 Array.removeFirst 的 O(N) 搬移）
+    private var ring: [String] = []
+    private var head = 0
     private var set: Set<String> = []
     private var dirty = false
     private var saveScheduled = false
@@ -30,21 +33,30 @@ final class DYSeenHistory: @unchecked Sendable {
         return d
     }
 
-    private static func currentScope() -> String {
-        let uid = UserDefaults.standard.string(forKey: "douduo_account_current_v1") ?? ""
-        return uid.isEmpty ? "guest" : uid.filter { $0.isLetter || $0.isNumber }
+    private static func normalizeScope(_ uid: String) -> String {
+        uid.isEmpty ? "guest" : uid.filter { $0.isLetter || $0.isNumber }
     }
 
     /// 账号变了就换一份名单
     private func ensureScope() {
-        let s = Self.currentScope()
+        let raw = UserDefaults.standard.string(forKey: "douduo_account_current_v1") ?? ""
+        if lastRawUID == raw && !scope.isEmpty { return }
+        lastRawUID = raw
+        let s = Self.normalizeScope(raw)
         guard s != scope else { return }
         if dirty { writeNow() }
         scope = s
         let f = Self.dir.appendingPathComponent(s + ".txt")
         let ids = (try? String(contentsOf: f, encoding: .utf8))?.split(separator: "\n").map(String.init) ?? []
-        order = Array(ids.suffix(Self.cap))
-        set = Set(order)
+        var unique: [String] = []
+        unique.reserveCapacity(min(ids.count, Self.cap))
+        var seen = Set<String>(minimumCapacity: min(ids.count, Self.cap))
+        for id in ids.suffix(Self.cap) where seen.insert(id).inserted {
+            unique.append(id)
+        }
+        ring = unique
+        head = 0
+        set = seen
         dirty = false
     }
 
@@ -54,11 +66,13 @@ final class DYSeenHistory: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         ensureScope()
         guard set.insert(id).inserted else { return }
-        order.append(id)
-        if order.count > Self.cap {
-            let drop = order.count - Self.cap
-            for old in order.prefix(drop) { set.remove(old) }
-            order.removeFirst(drop)
+        if ring.count < Self.cap {
+            ring.append(id)
+        } else {
+            let evicted = ring[head]
+            set.remove(evicted)
+            ring[head] = id
+            head = (head + 1) % Self.cap
         }
         dirty = true
         scheduleSave()
@@ -73,13 +87,13 @@ final class DYSeenHistory: @unchecked Sendable {
     var count: Int {
         lock.lock(); defer { lock.unlock() }
         ensureScope()
-        return order.count
+        return ring.count
     }
 
     func clear() {
         lock.lock(); defer { lock.unlock() }
         ensureScope()
-        order = []; set = []; dirty = true
+        ring = []; head = 0; set = []; dirty = true
         writeNow()
     }
 
@@ -95,10 +109,16 @@ final class DYSeenHistory: @unchecked Sendable {
         }
     }
 
-    /// 调用方持有锁
+    /// 调用方持有锁：按 FIFO 逻辑顺序（从最旧到最新）序列化
     private func writeNow() {
         let f = Self.dir.appendingPathComponent(scope + ".txt")
-        try? order.joined(separator: "\n").write(to: f, atomically: true, encoding: .utf8)
+        let ordered: [String]
+        if head == 0 || ring.isEmpty {
+            ordered = ring
+        } else {
+            ordered = Array(ring[head...]) + Array(ring[..<head])
+        }
+        try? ordered.joined(separator: "\n").write(to: f, atomically: true, encoding: .utf8)
         dirty = false
     }
 }
@@ -111,6 +131,7 @@ enum DYLaunchMute {
     nonisolated(unsafe) private static var observer: NSObjectProtocol?
     nonisolated(unsafe) private static var volumeObserver: NSKeyValueObservation?
     nonisolated(unsafe) private static var routeObserver: NSObjectProtocol?
+    private static let routeLock = NSLock()
     nonisolated(unsafe) private static var lastRouteChange = Date.distantPast
 
     /// 静音时音频会话带「与其他 App 混音」：不打断用户自己在放的音乐（原生抖音同款）；取消静音恢复独占
@@ -138,12 +159,17 @@ enum DYLaunchMute {
     private static func watchVolumeKeys() {
         guard volumeObserver == nil else { return }
         routeObserver = NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { _ in
+            routeLock.lock()
             lastRouteChange = Date()
+            routeLock.unlock()
         }
         volumeObserver = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.old, .new]) { _, change in
             guard let old = change.oldValue, let new = change.newValue, abs(old - new) > 0.001 else { return }
             DispatchQueue.main.async {
-                guard Date().timeIntervalSince(lastRouteChange) > 0.6 else { return }
+                routeLock.lock()
+                let sinceRoute = Date().timeIntervalSince(lastRouteChange)
+                routeLock.unlock()
+                guard sinceRoute > 0.6 else { return }
                 let d = UserDefaults.standard
                 guard d.bool(forKey: key), d.bool(forKey: mutedKey) else { return }
                 d.set(false, forKey: mutedKey)

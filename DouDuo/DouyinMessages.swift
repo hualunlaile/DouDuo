@@ -450,11 +450,13 @@ final class DYMessageCache: ObservableObject {
         for group in groups {
             do {
                 _ = try await bridge.notices(group: group, maxTime: 0, markRead: true)
+                let groupKey = String(group)
                 for key in Array(snapshot.pages.keys) {
                     guard var page = snapshot.pages[key] else { continue }
+                    let matchesKey = key == groupKey
                     for i in page.items.indices {
                         let type = page.items[i].type
-                        if key == String(group) || (group == 2 && type == 31) || (group == 3 && type == 41) || (group == 401 && type == 33) {
+                        if matchesKey || (group, type) == (2, 31) || (group, type) == (3, 41) || (group, type) == (401, 33) {
                             page.items[i].hasRead = true
                         }
                     }
@@ -1905,7 +1907,23 @@ struct DYMessagesScreen: View {
 
     /// 后台把私信网页切到这条会话并接上原生输入框；页面没准备好就重载一次私信页再试
     private func attachComposer(_ row: DYConversationRow) async {
-        guard let web = chatModel.web, !row.stranger else { return }
+        // 冷启动刚进信息页就点进聊天时 chatModel.web 可能尚未建好：先等网页实例就绪，避免静默 return 导致永久「输入框连接中…」
+        var web = chatModel.web
+        if web == nil {
+            for _ in 0..<40 {
+                guard !Task.isCancelled, navigation.chatID == row.id else { return }
+                if let readyWeb = chatModel.web { web = readyWeb; break }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
+        guard !Task.isCancelled, navigation.chatID == row.id else { return }
+        guard let web else {
+            composerAttachFailed = row.id
+            DYLiveModel.log("DDNATIVECHAT attach fail no-web")
+            return
+        }
+        // 确保后台冻结的 requestAnimationFrame 已解冻，防止 React 编辑器迟迟不挂载
+        _ = try? await web.evaluateJavaScript("if(window.__ddFrozen){window.__ddFrozen=false;document.getElementById('__dd_freeze')?.remove();const q=window.__ddRafQ||[];window.__ddRafQ=[];q.forEach(cb=>{try{window.__ddRAF(cb)}catch(e){}});} true")
         let started = Date()
         var result = await DYChatOpener.open(row, web: web)
         if case .notReady = result, !Task.isCancelled, navigation.chatID == row.id {
@@ -1935,7 +1953,13 @@ struct DYMessagesScreen: View {
         guard !Task.isCancelled, navigation.chatID == row.id else { return }
         if case .opened = result {
             composer.setAccountScope(cache.accountScope)
-            await composer.refresh(web: web, id: row.id)
+            // React 编辑器可能在 mousedown 之后若干帧才挂上 Fiber.memoizedProps.editor：短轮询等待接通
+            for attempt in 0..<12 {
+                guard !Task.isCancelled, navigation.chatID == row.id else { return }
+                await composer.refresh(web: web, id: row.id)
+                if composer.isConnected(to: row.id) { break }
+                if attempt < 11 { try? await Task.sleep(for: .milliseconds(200)) }
+            }
             #if DEBUG
             // 回归：DOUDUO_CHATSEND=<文字> → 进会话后填进原生输入框并走正常发送（同手点「发送」）
             if let t = ProcessInfo.processInfo.environment["DOUDUO_CHATSEND"], !t.isEmpty, !Self.debugSent {
@@ -3657,6 +3681,7 @@ enum DYChatOpener {
             if (!document.querySelector('[class*="messageMsgInputinputRow"] [contenteditable]')) return 'miss';
           } else {
             row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+            for (let i = 0; i < 50 && !document.querySelector('[class*="messageMsgInputinputRow"] [contenteditable]'); i++) await new Promise(r => setTimeout(r, 50));
           }
           let style = document.getElementById('dd-chat-only');
           if (!style) { style = document.createElement('style'); style.id = 'dd-chat-only'; document.head.append(style); }
