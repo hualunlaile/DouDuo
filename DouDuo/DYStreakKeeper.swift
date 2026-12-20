@@ -77,6 +77,8 @@ final class DYStreakKeeper: ObservableObject {
     /// 勾选新目标后的 1 秒防抖补发任务 + 正在跑批次时的尾随补跑标志。
     private var selectCatchUpTask: Task<Void, Never>?
     private var needsCatchUpPass = false
+    /// 服务端已返回 KICK / sessionRejected 时熔断自动续火花，保护账号不再被重复请求恶化风控；重新登录后自动解除
+    private var sessionInvalidated = false
     /// 按 `conversationID` 隔离的退避表；跨天（`rollover()`）或手动「立即续一次」清空。
     private var backoffs: [String: TargetBackoff] = [:]
     private var day = ""
@@ -222,8 +224,9 @@ final class DYStreakKeeper: ObservableObject {
         await tick(reason: "launch")
     }
 
-    /// Keychain 恢复或登录成功后防抖补发一次（解决冷启动恢复慢于 bootstrap 的竞态）
+    /// Keychain 恢复或登录成功后防抖补发一次（解决冷启动恢复慢于 bootstrap 的竞态，并解除失效熔断）
     func notifyAuthReady() {
+        sessionInvalidated = false
         guard enabled, !targets.isEmpty else { return }
         authTriggerTask?.cancel()
         authTriggerTask = Task { @MainActor [weak self] in
@@ -252,6 +255,10 @@ final class DYStreakKeeper: ObservableObject {
             return
         }
         guard !running else { return }
+        guard !sessionInvalidated else {
+            DYLiveModel.log("DDSTREAK reason=skip-session-invalidated why=\(reason)")
+            return
+        }
         guard UIApplication.shared.applicationState == .active else {
             DYLiveModel.log("DDSTREAK reason=skip-background why=\(reason)")
             return
@@ -277,9 +284,20 @@ final class DYStreakKeeper: ObservableObject {
         guard DYNative.enabled else { lastResult = "需要打开原生私信"; return }
         guard await hasSendCredential() else { lastResult = "需要先登录"; return }
         rollover()
+        sessionInvalidated = false
         backoffs.removeAll()
         retryTask?.cancel(); retryTask = nil
         await executeBatch(reason: "manual", manual: true)
+    }
+
+    private func tripSessionCircuitBreaker(_ reasonText: String) {
+        sessionInvalidated = true
+        retryTask?.cancel(); retryTask = nil
+        authTriggerTask?.cancel(); authTriggerTask = nil
+        selectCatchUpTask?.cancel(); selectCatchUpTask = nil
+        needsCatchUpPass = false
+        lastResult = "抖音登录会话已失效，已暂停自动续火花以保护账号，请前往设置退出并重新登录（\(reasonText)）"
+        DYLiveModel.log("DDSTREAK reason=circuit-breaker-open why=\(reasonText)")
     }
 
     /// 一次批次仅拉取 1 次会话列表（同步初始化 `selfUID`），筛出真正需要发送的目标后复用单张后台 `/chat` 网页发送。
@@ -301,10 +319,8 @@ final class DYStreakKeeper: ObservableObject {
         do {
             byID = try await prepareConversations()
         } catch let imErr as DYIMError where imErr.isAuthFatal {
-            // 经过 WebKit 强刷与 WebView XHR 兜底仍被服务端明确拒绝：停止 30s 盲目重试，明确提示退出重登
-            DYLiveModel.log("DDSTREAK reason=auth-fatal stage=prepare why=\(imErr.localizedDescription)")
-            lastResult = imErr.localizedDescription
-            retryTask?.cancel(); retryTask = nil
+            // 经过 WebKit 强刷与 WebView XHR 兜底仍被服务端明确拒绝：立即熔断，停止后续重试保护账号
+            tripSessionCircuitBreaker(imErr.localizedDescription)
             return
         } catch {
             DYLiveModel.log("DDSTREAK reason=fail stage=prepare why=\(error.localizedDescription)")
@@ -359,9 +375,21 @@ final class DYStreakKeeper: ObservableObject {
                 singleDetail = backoffs[t.id]?.lastStatus
                 continue
             }
+            // 快路径：initSync 下发的最后一条消息已证明今天发过且对方可见，直接免打一次 recentMessages
+            if let last = c.last, last.sender == me, Double(last.createdMS) >= todayStart,
+               !last.isSystem, last.status == 0, last.visible(to: peer) {
+                markSucceeded(t.id)
+                backoffs.removeValue(forKey: t.id)
+                singleDetail = "今天已经发过，对方可见（不重复发）"
+                DYLiveModel.log("DDSTREAK reason=skip-already-chatted-fast conv=\(conv) \(idKey(t.id))")
+                continue
+            }
             let recent: [DYIMMessage]
             do {
-                recent = try await DYNativeIM.shared.recentMessages(c, limit: 30)
+                recent = try await DYNativeIM.shared.recentMessages(c, limit: 20)
+            } catch let imErr as DYIMError where imErr.isAuthFatal {
+                tripSessionCircuitBreaker(imErr.localizedDescription)
+                return
             } catch {
                 recordBackoff(for: t, why: "recent \(error.localizedDescription)")
                 singleDetail = backoffs[t.id]?.lastStatus
@@ -383,22 +411,35 @@ final class DYStreakKeeper: ObservableObject {
             toSend.append(PendingSend(target: t, conversation: c, baseline: baseline))
         }
 
-        // 所有目标今日均已完成或暂缓时，零 WebView 开销直接结束
+        // 所有目标今日均已完成或暂缓时，零 WebView 借用直接结束
         if !toSend.isEmpty {
             let sessionErr = await DYChatWebSender.withSession { session in
                 for (idx, item) in toSend.enumerated() {
-                    if idx > 0 { try? await Task.sleep(for: .milliseconds(1200)) }
+                    guard !self.sessionInvalidated else { break }
+                    if idx > 0 {
+                        // 多目标之间随机 3.5~6.0 秒自然间隔，避免机械连发触发风控
+                        let gap = Double.random(in: 3.5...6.0)
+                        try? await Task.sleep(for: .seconds(gap))
+                    }
                     let conv = item.target.id.suffix(6)
                     DYLiveModel.log("DDSTREAK reason=begin conv=\(conv) why=\(reason) len=\(body.count)")
                     let sentAt = UInt64(Date().timeIntervalSince1970 * 1000)
                     var state: DYIMDelivery = .missing
-                    let (outcome, _) = await session.send(body, conversationID: item.conversation.id, title: item.target.name) {
+                    // 首选零网络请求网页 IM 内存态确认；仅内存未确认时低频回查最多 2 次（间隔 3 秒）
+                    let (outcome, confirmed) = await session.send(body, conversationID: item.conversation.id,
+                                                                  title: item.target.name, sentAtMS: sentAt) {
                         state = await DYNativeIM.shared.deliveryState(item.conversation, clientID: "", text: body,
-                                                                      since: sentAt, baseline: item.baseline, attempts: 12)
+                                                                      since: sentAt, baseline: item.baseline,
+                                                                      attempts: 2, intervalMS: 3000)
                         return state == .delivered
                     }
+                    if confirmed { state = .delivered }
                     switch outcome {
                     case .notSent(let why):
+                        if why == "web-logged-out" {
+                            self.tripSessionCircuitBreaker("网页私信已退出登录")
+                            return
+                        }
                         self.recordBackoff(for: item.target, why: "web \(why)")
                         singleDetail = self.backoffs[item.target.id]?.lastStatus
                         continue
@@ -439,10 +480,23 @@ final class DYStreakKeeper: ObservableObject {
                     }
                 }
             }
+            if sessionInvalidated { return }
             if let sessionErr {
-                for item in toSend {
-                    recordBackoff(for: item.target, why: "web \(sessionErr)")
-                    singleDetail = backoffs[item.target.id]?.lastStatus
+                if sessionErr == "messages-visible" {
+                    singleDetail = manual ? "请先退出聊天界面后再点「立即续一次」" : "聊天页使用中，稍后自动补做"
+                    if !manual {
+                        for item in toSend {
+                            var st = backoffs[item.target.id] ?? TargetBackoff()
+                            st.retryAt = Date().addingTimeInterval(60)
+                            st.lastStatus = singleDetail ?? ""
+                            backoffs[item.target.id] = st
+                        }
+                    }
+                } else {
+                    for item in toSend {
+                        recordBackoff(for: item.target, why: "web \(sessionErr)")
+                        singleDetail = backoffs[item.target.id]?.lastStatus
+                    }
                 }
             }
         }
@@ -455,7 +509,7 @@ final class DYStreakKeeper: ObservableObject {
         if DYNativeIM.shared.selfUID == 0 {
             DYNativeCookies.invalidate()
         }
-        let list = try await DYNativeIM.shared.loadConversations(maxPages: 4)
+        let list = try await DYNativeIM.shared.loadConversations(maxPages: 2)
         if DYNativeIM.shared.selfUID == 0,
            let raw = DYAccountStore.shared.currentID,
            let fallbackUID = UInt64(raw), fallbackUID > 0 {

@@ -554,6 +554,22 @@ struct DouyinWebContainer: UIViewRepresentable {
     static func instantiate(model: DouyinWebModel, zoom: Double, start: URL, includeProbe: Bool = false,
                             scheme: ColorScheme? = nil) -> WKWebView {
         let isChat = DDWebAppearance.isChatURL(start)
+        // 全局单 /chat WebView 硬守卫：严禁并发创建第二张 /chat 网页（双页共享 WKWebsiteDataStore 会引发 security-sdk 密钥冲突与服务端 KICK）
+        let isFixtureChat: Bool = {
+            #if DEBUG
+            return DYMessageFixture.enabled
+            #else
+            return false
+            #endif
+        }()
+        if isChat, !isFixtureChat, let existing = DouyinWeb.chatWeb, existing !== model.web {
+            #if DEBUG
+            assertionFailure("Forbidden: multiple /chat WebViews detected")
+            #endif
+            DYLiveModel.log("DDCHATWEB reuse-existing-chat-web prevented-duplicate")
+            if model.web == nil { model.attach(existing) }
+            return existing
+        }
         let cfg = WKWebViewConfiguration()
         DDWebAppearance.install(in: cfg)
         cfg.websiteDataStore = .default()            // 登录态持久化
@@ -596,6 +612,9 @@ struct DouyinWebContainer: UIViewRepresentable {
         if isChat {
             // 实证：后台私信页开页 2 秒内自己发了 passport/web/logout，App 原生没有调用登出
             DYLogoutBlock.install(in: cfg)
+            // 记录 /passport/token/beat/web 完成时刻，供安全门禁确认 security-sdk 已就绪
+            cfg.userContentController.addUserScript(
+                WKUserScript(source: DouyinBridge.beatWatchJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
             cfg.setURLSchemeHandler(DYChatImageSchemeHandler(), forURLScheme: DYChatImageCache.scheme)
             cfg.userContentController.addUserScript(
                 WKUserScript(source: DYChatImageRewrite.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))

@@ -760,6 +760,7 @@ final class DYChatWebSession {
     private var cpuAt = Date()
     private var lastHolder = ""
     private var lastWindow = -1
+    private var backgroundLeaseOwner: String?
     private var pendingRoute: (seq: Int, id: String)?
     private var expectingRouteSeq: Int?
     private let chatURL = URL(string: "https://www.douyin.com/chat")!
@@ -936,6 +937,41 @@ final class DYChatWebSession {
         place()
     }
 
+    enum BackgroundLeaseError: String, Error {
+        case messagesVisible = "messages-visible"
+        case busy = "busy"
+        case unavailable = "chat-web-unavailable"
+    }
+
+    var isBackgroundLeaseActive: Bool { backgroundLeaseOwner != nil }
+
+    /// 借用全局唯一常驻 `/chat` WebView 执行后台发送任务（如自动续火花）：
+    /// - 用户当前在聊天界面时拒绝抢占（由上层延后或提示）
+    /// - 绝不创建第二张 `/chat` WebView，借用期间保持正常视口并解冻动画帧，归还时不断开长连接、不调用 stopLoading()
+    func acquireBackgroundLease(owner: String) -> Result<WKWebView, BackgroundLeaseError> {
+        guard !messagesVisible else { return .failure(.messagesVisible) }
+        guard backgroundLeaseOwner == nil else { return .failure(.busy) }
+        backgroundLeaseOwner = owner
+        let model = DYMessageCache.shared.chatModel
+        guard let web = ensureActiveWeb(for: model) else {
+            backgroundLeaseOwner = nil
+            return .failure(.unavailable)
+        }
+        DYLiveModel.log("DDDM lease acquired owner=\(owner) window=\(web.window == nil ? 0 : 1)")
+        return .success(web)
+    }
+
+    /// 归还后台租约：清理续火花临时选中的 __ddNativeChatID，保留常驻 `/chat` 网页与 IM 长连接并切回停泊态
+    func releaseBackgroundLease(owner: String) {
+        guard backgroundLeaseOwner == owner else { return }
+        backgroundLeaseOwner = nil
+        if let web = DYMessageCache.shared.chatModel.web {
+            web.evaluateJavaScript("window.__ddNativeChatID = ''; true", completionHandler: nil)
+        }
+        place()
+        DYLiveModel.log("DDDM lease released owner=\(owner)")
+    }
+
     /// 原生聊天进入/点击重试时主动建连并唤醒后台 /chat WebView（退出 parkedQuiet、确保挂入活跃视图树）
     @discardableResult
     func ensureActiveWeb(for model: DouyinWebModel) -> WKWebView? {
@@ -973,7 +1009,7 @@ final class DYChatWebSession {
             return
         }
         if web.superview !== target { target.addSubview(web) }
-        applyParkedQuiet(web, parked: holder != "messages")
+        applyParkedQuiet(web, parked: holder != "messages" && backgroundLeaseOwner == nil)
         if holder == "messages" {
             web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             web.frame = target.bounds

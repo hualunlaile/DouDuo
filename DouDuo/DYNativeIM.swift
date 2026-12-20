@@ -1024,12 +1024,20 @@ final class DYNativeIM {
     /// - 按 client_message_id 精确找（正文相同不算，免得把今天早些时候那条当成这次的成功）
     /// - status=1（服务端禁用）、peer 不在 s:visible 名单里 → held，不能报成功
     func deliveryState(_ c: DYIMConversation, clientID: String, text: String, since: UInt64,
-                       baseline: DYIMMessageBaseline = .empty, attempts: Int = 3) async -> DYIMDelivery {
+                       baseline: DYIMMessageBaseline = .empty, attempts: Int = 3, intervalMS: UInt64 = 800) async -> DYIMDelivery {
         var sawHeld = false
         var lastSeen = "rows=-"
         for attempt in 0..<max(1, attempts) {
-            if attempt > 0 { try? await Task.sleep(nanoseconds: 800_000_000) }
-            guard let rows = try? await recentMessages(c, limit: 30) else { continue }
+            if attempt > 0 { try? await Task.sleep(nanoseconds: max(200, intervalMS) * 1_000_000) }
+            let rows: [DYIMMessage]
+            do {
+                rows = try await recentMessages(c, limit: 30)
+            } catch let imErr as DYIMError where imErr.isAuthFatal {
+                DYLiveModel.log("DDNATIVEIM delivery abort auth-fatal \(imErr.localizedDescription)")
+                return .missing
+            } catch {
+                continue
+            }
             lastSeen = "rows=\(rows.count) mineNew=\(rows.filter { $0.sender == selfUID && !baseline.serverIDs.contains($0.serverID) }.count)"
             let mine = rows.filter { $0.sender == selfUID && selfUID > 0 && !baseline.serverIDs.contains($0.serverID) }
             let fresh = mine.filter { $0.createdMS + 1500 >= since && !baseline.clientIDs.contains($0.clientID) && !$0.isSystem }

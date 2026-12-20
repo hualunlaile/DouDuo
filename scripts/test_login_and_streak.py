@@ -72,10 +72,14 @@ check(
     "INV-STREAK-2: 退避表按 conversationID 独立隔离，无全局 retryAt/failures 连坐",
 )
 
-# INV-STREAK-3: holder 在屏内非负坐标 + actionJS 清空窗口 >= 2500ms + 深层会话自动翻页
+# INV-STREAK-3: 全局唯一常驻 /chat WebView 租约（严禁新开第二张 /chat 网页或调用 stopLoading） + actionJS 3000ms + 深层翻页
+sender_code = re.sub(r"//[^\n]*", "", sender_src)
 check(
-    "x: -4" not in sender_src and "y: -4" not in sender_src and "CGRect(x: 0, y: 0, width: 1, height: 1)" in sender_src,
-    "INV-STREAK-3a: DYChatWebSender holder 挂载于屏内 (0,0,1,1) 消除 WebKit 离屏节流",
+    "DouyinWebContainer.instantiate" not in sender_code
+    and "stopLoading(" not in sender_code
+    and "acquireBackgroundLease(" in sender_code
+    and "releaseBackgroundLease(" in sender_code,
+    "INV-STREAK-3a (TC-01): DYChatWebSender 复用唯一常驻 /chat WebView 租约，绝不另开第二张 /chat 或拆毁网页",
 )
 check(
     "confirmation<=40" in bridge_src and "sleep(75)" in bridge_src,
@@ -176,6 +180,24 @@ check(
     and 'new Response(\'{"message":"success"}\'' not in guard_src
     and 'sso\\.douyin\\.com' in guard_src,
     "T7: DYLogoutBlock 拦截 logout 时拒绝请求（绝不伪造 200 success），并覆盖 sso.douyin.com 与 /passport/general/logout",
+)
+
+# INV-SINGLE-CHAT / INV-NO-STORM v3.1.4 回归断言 (TC-01..TC-04)
+check(
+    "prevented-duplicate" in webview_src and "DouyinBridge.beatWatchJS" in webview_src,
+    "TC-01b: DouyinWebContainer.instantiate 内置全局单 /chat WebView 硬守卫并挂载 beatWatchJS",
+)
+check(
+    "confirmInPage(" in sender_src and "attempts: 2, intervalMS: 3000" in streak_src and "attempts: 12" not in streak_src,
+    "TC-02: 续火花回查首选零网络网页 IM 内存态确认，降级仅最多 2 次低频回查（间隔 3s，彻底消除 12x 裸 imapi 风暴）",
+)
+check(
+    "waitForSecurityReady(" in sender_src and "tripSessionCircuitBreaker(" in streak_src and "no-security-sdk-key" in sender_src,
+    "TC-03: 发送前强制检查 security-sdk 与 token/beat 门禁，遇 KICK/失效立即全局熔断暂停续火花",
+)
+check(
+    "Double.random(in: 3.5...6.0)" in streak_src and "messages-visible" in streak_src and "for: .milliseconds(1500)" in sender_src,
+    "TC-04: 多目标随机 3.5~6.0s 节奏、聊天页前台独占不抢占、发完留 1.5s ACK 缓冲不断开常驻 /chat 输入框",
 )
 
 print(f"checks failed={fail}")
