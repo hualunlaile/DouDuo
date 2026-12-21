@@ -945,11 +945,12 @@ final class DYChatWebSession {
 
     var isBackgroundLeaseActive: Bool { backgroundLeaseOwner != nil }
 
-    /// 借用全局唯一常驻 `/chat` WebView 执行后台发送任务（如自动续火花）：
-    /// - 用户当前在聊天界面时拒绝抢占（由上层延后或提示）
-    /// - 绝不创建第二张 `/chat` WebView，借用期间保持正常视口并解冻动画帧，归还时不断开长连接、不调用 stopLoading()
-    func acquireBackgroundLease(owner: String) -> Result<WKWebView, BackgroundLeaseError> {
-        guard !messagesVisible else { return .failure(.messagesVisible) }
+    /// 借用全局唯一常驻 `/chat` WebView 执行发送任务（自动续火花或聊天队列降级代发）：
+    /// - 自动续火花（allowWhenMessagesVisible == false）在用户处于聊天界面时拒绝抢占
+    /// - 聊天队列代发（allowWhenMessagesVisible == true）复用同一张常驻 `/chat` WebView，绝不双开第二张 `/chat`
+    /// - 借用期间保持正常视口并解冻动画帧，归还时不断开长连接、不调用 stopLoading()
+    func acquireBackgroundLease(owner: String, allowWhenMessagesVisible: Bool = false) -> Result<WKWebView, BackgroundLeaseError> {
+        if !allowWhenMessagesVisible, messagesVisible { return .failure(.messagesVisible) }
         guard backgroundLeaseOwner == nil else { return .failure(.busy) }
         backgroundLeaseOwner = owner
         let model = DYMessageCache.shared.chatModel
@@ -957,15 +958,15 @@ final class DYChatWebSession {
             backgroundLeaseOwner = nil
             return .failure(.unavailable)
         }
-        DYLiveModel.log("DDDM lease acquired owner=\(owner) window=\(web.window == nil ? 0 : 1)")
+        DYLiveModel.log("DDDM lease acquired owner=\(owner) visible=\(messagesVisible) window=\(web.window == nil ? 0 : 1)")
         return .success(web)
     }
 
-    /// 归还后台租约：清理续火花临时选中的 __ddNativeChatID，保留常驻 `/chat` 网页与 IM 长连接并切回停泊态
+    /// 归还后台租约：保留常驻 `/chat` 网页与 IM 长连接；非消息页可见时切回停泊态并清理临时选中的 __ddNativeChatID
     func releaseBackgroundLease(owner: String) {
         guard backgroundLeaseOwner == owner else { return }
         backgroundLeaseOwner = nil
-        if let web = DYMessageCache.shared.chatModel.web {
+        if !messagesVisible, let web = DYMessageCache.shared.chatModel.web {
             web.evaluateJavaScript("window.__ddNativeChatID = ''; true", completionHandler: nil)
         }
         place()

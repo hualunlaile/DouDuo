@@ -770,20 +770,4 @@ private struct DYLiveAmbientPreview: View {
     }
 }
 
-struct DouyinLiveAmbientBackground_Previews: PreviewProvider {
-    static var previews: some View {
-        Group {
-            DYLiveAmbientPreview(axis: .vertical, artwork: DYLiveAmbientPreviewArt.solid(1, 0.92, 0.15))
-                .previewDisplayName("A 亮色")
-            DYLiveAmbientPreview(axis: .horizontal, artwork: DYLiveAmbientPreviewArt.solid(0.1, 0.45, 1))
-                .previewDisplayName("B 亮色")
-            DYLiveAmbientPreview(axis: .vertical, artwork: DYLiveAmbientPreviewArt.solid(0.02, 0.02, 0.03))
-                .previewDisplayName("A 暗色")
-            DYLiveAmbientPreview(axis: .horizontal, artwork: nil)
-                .previewDisplayName("B 无封面")
-        }
-        .frame(width: 390, height: 280)
-        .previewLayout(.sizeThatFits)
-    }
-}
 #endif

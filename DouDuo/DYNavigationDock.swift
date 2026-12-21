@@ -313,7 +313,6 @@ struct DYNativeVideoActions: View {
     let onToggleClean: () -> Void
     var onBack: (() -> Void)? = nil
     var backIdentifier = "douyin.list.back"
-    var inlineTopInset: CGFloat? = nil
     @State private var anchorFrame: CGRect = .zero
     @State private var windowHeight: CGFloat = 0
 
@@ -324,10 +323,6 @@ struct DYNativeVideoActions: View {
     private var standaloneBottomClearance: CGFloat {
         guard onBack != nil, !anchorFrame.isEmpty else { return 0 }
         return min(60, max(0, availableBelowControls - railHeight - 70))
-    }
-    private var showsInlineCleanControl: Bool {
-        onBack == nil && verticalEdge == nil
-            && (!DYDuoMetrics.isDuoHardware || (stacksLandscapeComments && !hingeClosed))
     }
     private var slotHeight: CGFloat {
         let minimum = railHeight + standaloneBottomClearance

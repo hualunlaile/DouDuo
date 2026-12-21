@@ -18,7 +18,10 @@ assert "feed.items.isEmpty" in online and "retryEmptyRecommendations(recheckPath
 
 assert FEED.count('Button("重试") { Task { await retryEmptyRecommendations() } }') == 2
 assert 'Button("重试") { Task { await feed.loadMore(bridge)' not in FEED
-assert FEED.count("DYOfflineDownloads.shared.$reachabilityTick") == 2
+LIFE = (ROOT / "DouDuo/DYFeedLifecycle.swift").read_text()
+# 两套界面共用 DYFeedLifecycle：网络恢复补拉只写一份，两套都挂上
+assert LIFE.count("DYOfflineDownloads.shared.$reachabilityTick") == 1
+assert FEED.count(".modifier(DYFeedLifecycle(") == 2
 assert "func reloadIfStalled()" in FEED
 assert "DDPAGE wait-timeout" in FEED
 assert "guard !offlinePlayback else { return }" in FEED  # 有离线视频时仍不打网络

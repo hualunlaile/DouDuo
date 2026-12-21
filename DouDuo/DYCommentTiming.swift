@@ -24,8 +24,6 @@ enum DYCommentTiming {
         if composeStart == nil { composeStart = Date() }
     }
 
-    static func composeEnded() { composeStart = nil }
-
     static func meta(_ awemeID: String, enterFrom: String) -> DYCommentMeta {
         let now = Date()
         let send = composeStart.map { Int(now.timeIntervalSince($0) * 1000) } ?? 0

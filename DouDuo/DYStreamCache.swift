@@ -417,8 +417,6 @@ final class DYStreamStore: @unchecked Sendable {
         lock.lock(); nextIDs = Set(ids); lock.unlock()
     }
 
-    func isNext(_ id: String) -> Bool { lock.lock(); defer { lock.unlock() }; return nextIDs.contains(id) }
-
     /// 1 = 当前条（不排队、最高优先级），0.6 = 下一条，0.15 = 普通预热。
     func priority(_ id: String) -> Float {
         lock.lock(); defer { lock.unlock() }
@@ -1166,7 +1164,6 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
         throw lastError
     }
 }
-
 
 /// 快进排查日志（DDSEEKNET）：拖进度条期间预览命中/落空多少次、网络在哪开了跳读窗口
 #if DEBUG

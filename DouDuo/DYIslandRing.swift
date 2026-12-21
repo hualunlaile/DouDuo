@@ -47,6 +47,10 @@ enum DYCameraCutout {
               shape.responds(to: NSSelectorFromString("rect")),
               let rect = (shape.value(forKey: "rect") as? NSValue)?.cgRectValue else { return nil }
         guard rect.minY > 4, rect.width > rect.height * 2, rect.height > 20, rect.height < 50 else { return nil }
+        // 药丸只有一百多 pt 宽、居中；系统若把整条状态栏当排除区报回来（又宽又贴满屏宽），
+        // 画出去就是一个横跨整屏的空胶囊圈，宁可不画
+        let portrait = screen.fixedCoordinateSpace.bounds
+        guard rect.width < 220, abs(rect.midX - portrait.midX) < 24 else { return nil }
         return window.convert(rect, from: screen.fixedCoordinateSpace)
     }
 }

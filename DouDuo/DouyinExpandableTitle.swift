@@ -383,16 +383,3 @@ struct DYExpandableTitle: View {
     }
 }
 
-#if DEBUG
-struct DYTitleLayoutProbe: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            DYExpandableTitle(text: "短标题", foreground: .primary, secondary: .secondary)
-                .frame(width: 280).accessibilityElement(children: .contain).accessibilityIdentifier("title.short")
-            DYExpandableTitle(text: String(repeating: "这是一段需要折叠的长标题，", count: 8), foreground: .primary, secondary: .secondary)
-                .frame(width: 280).accessibilityElement(children: .contain).accessibilityIdentifier("title.long")
-        }
-        .padding()
-    }
-}
-#endif

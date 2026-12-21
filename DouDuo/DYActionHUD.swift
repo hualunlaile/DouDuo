@@ -36,14 +36,6 @@ import UIKit
         show("\(title) \(on ? "已开启" : "已关闭")", icon: on ? "checkmark.circle.fill" : "circle.slash")
     }
 
-    /// 给 Toggle 用：用户拨动时顺带提示一句（只在用户拨的时候说，别处改这个值不说）
-    static func announcing(_ binding: Binding<Bool>, _ title: String) -> Binding<Bool> {
-        Binding(get: { binding.wrappedValue }, set: { v in
-            binding.wrappedValue = v
-            toggled(title, v)
-        })
-    }
-
     private static func install() {
         if let window, window.windowScene?.activationState == .foregroundActive {
             (window.rootViewController as? DYHUDHostingController)?.setNeedsStatusBarAppearanceUpdate()

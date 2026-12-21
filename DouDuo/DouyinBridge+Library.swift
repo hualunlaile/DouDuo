@@ -187,11 +187,6 @@ extension DouyinBridge {
         try await page(Self.mixAwemeJS, ["mix": mixID, "cursor": cursor], DYAweme.self)
     }
 
-    /// 收藏 / 取消收藏合集（mix/collect，action 1/0）
-    func collectMix(_ mixID: String, on: Bool) async throws -> DYActionResult {
-        Self.manageResult(try await writeCall(Self.mixCollectJS, ["mix": mixID, "action": on ? "1" : "0"], tag: on ? "mix-collect" : "mix-uncollect"))
-    }
-
     /// 收藏的短剧（series/collections，字段同合集：series_id / series_name / cover_url / stats.updated_to_episode）
     func collectedSeries(cursor: String) async throws -> (items: [DYMixInfo], cursor: String, hasMore: Bool) {
         try await page(Self.seriesCollectionsJS, ["cursor": cursor], DYMixInfo.self)
@@ -239,14 +234,6 @@ extension DouyinBridge {
     /// 评论翻译（comment/translate，回 traslate_comment——抖音自己拼错，照抄）
     func translateComment(_ c: DYComment, to lang: String = "zh") async throws -> String {
         let d = try await call(Self.commentTranslateJS, args: ["cid": c.id, "text": c.text, "lang": lang], attempts: 2)
-        let r = try JSONDecoder().decode(DYTextResp.self, from: d)
-        guard r.status == 200, r.code == 0, let t = r.text, !t.isEmpty else { throw DYError.bad(r.msg ?? "翻译失败") }
-        return t
-    }
-
-    /// 任意文字翻译（text/translate）
-    func translateText(_ s: String, to lang: String = "zh") async throws -> String {
-        let d = try await call(Self.textTranslateJS, args: ["text": s, "lang": lang], attempts: 2)
         let r = try JSONDecoder().decode(DYTextResp.self, from: d)
         guard r.status == 200, r.code == 0, let t = r.text, !t.isEmpty else { throw DYError.bad(r.msg ?? "翻译失败") }
         return t

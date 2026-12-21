@@ -218,8 +218,6 @@ struct DouDuoApp: App {
                     DYMessageLayoutProbe()
                 } else if ProcessInfo.processInfo.environment["DOUDUO_APPEARANCE_WEB_FIXTURE"] == "1" || ProcessInfo.processInfo.environment["DOUDUO_APPEARANCE_WEB_LIVE"] == "1" {
                     DDAppearanceWebProbe()
-                } else if ProcessInfo.processInfo.environment["DOUDUO_TITLETEST"] == "1" {
-                    DYTitleLayoutProbe()
                 } else if ProcessInfo.processInfo.environment["DOUDUO_LOGIN_AUTOCAP"] == "1" {
                     // 真机抓手机号登录请求：直接打开登录页，自动填假号码点「获取验证码」「登录」（配合 DRYRUN，请求不出本机）
                     DYAppLoginScreen()
@@ -248,6 +246,7 @@ struct DouDuoApp: App {
             #if DEBUG
             .overlay(alignment: .topLeading) { DDAppearanceStateProbe() }
             #endif
+            .modifier(DYCapsuleSizeAdjuster())
             .modifier(DYHingeStateRoot())
             .modifier(DYCollectPromptHost(owner: .feed))
             // 统一通知：新通知打开 App 弹一次
@@ -382,53 +381,6 @@ struct LocalVideoPlaybackView: View {
         }
     }
 }
-
-#if DEBUG
-/// 接口探针：DOUDUO_APITEST=1，用界面里那个挂在窗口上的签名页跑
-@MainActor enum DDApiProbe {
-    static func run(_ b: DouyinBridge) async {
-                try? await Task.sleep(nanoseconds: 6_000_000_000)
-                let pre = #"""
-                const sum = (name, r) => {
-                  const d = parse(r.t) || {};
-                  const lists = Object.keys(d).filter(k => Array.isArray(d[k])).map(k => k + ':' + d[k].length).join(',');
-                  return name + ' http=' + r.s + ' code=' + d.status_code + ' msg=' + (d.status_msg || '') + ' lists=[' + lists + '] more=' + d.has_more + ' cur=' + (d.cursor ?? d.max_cursor) + ' keys=' + Object.keys(d).slice(0, 14).join('|') + (Object.keys(d).length ? '' : ' raw=' + (r.t || '').slice(0, 80));
-                };
-                """#
-                // 先拿一条有评论的推荐视频
-                let pick = await b.probe(pre + #"""
-                const fr = await req('POST', '/aweme/v2/web/module/feed/?' + q({ module_id: '3003101', count: '10', refresh_index: '3', pull_type: '2', refer_type: '10' }), '');
-                const list = (parse(fr.t) || {}).aweme_list || [];
-                const a = list.find(a => a && a.statistics && a.statistics.comment_count > 50) || list[0] || {};
-                return [a.aweme_id, (a.video && a.video.duration) || 60000, (a.author && a.author.sec_uid) || ''].join(' ');
-                """#)
-                LocalVideoLaunch.log("DDAPI pick=\(pick)")
-                let parts = pick.split(separator: " ").map(String.init)
-                _ = parts
-                let base1 = "search_channel: 'aweme_video_web', keyword: '猫', search_source: 'normal_search', query_correct_type: '1', is_filter_search: '0', from_group_id: '', list_type: 'single'"
-                let tests: [(String, String)] = [
-                    ("p1", "const r = await req('GET', '/aweme/v1/web/search/item/?' + q({ \(base1), offset: '0', count: '16', need_filter_settings: '1' })); const d = parse(r.t) || {}; window.__sid = (d.log_pb||{}).impr_id || (d.extra||{}).logid || ''; return sum('p1', r) + ' impr=' + window.__sid + ' extra=' + JSON.stringify(d.extra||{}).slice(0,120);"),
-                    ("p2-plain", "return sum('p2-plain', await req('GET', '/aweme/v1/web/search/item/?' + q({ \(base1), offset: '16', count: '16', need_filter_settings: '0' })));"),
-                    ("p2-sid", "return sum('p2-sid', await req('GET', '/aweme/v1/web/search/item/?' + q({ \(base1), offset: '16', count: '16', need_filter_settings: '0', search_id: window.__sid || '' })));"),
-                    ("p2-count10", "return sum('p2-count10', await req('GET', '/aweme/v1/web/search/item/?' + q({ \(base1), offset: '10', count: '10', need_filter_settings: '0', search_id: window.__sid || '' })));"),
-                    ("p2-general", "return sum('p2-general', await req('GET', '/aweme/v1/web/general/search/single/?' + q({ search_channel: 'aweme_general', keyword: '猫', search_source: 'normal_search', query_correct_type: '1', is_filter_search: '0', from_group_id: '', offset: '10', count: '10', need_filter_settings: '0', list_type: 'single', search_id: window.__sid || '' })));"),
-                ]
-                for (name, body) in tests {
-                    LocalVideoLaunch.log("DDAPI start \(name)")
-                    let r = await withTaskGroup(of: String.self) { g -> String in
-                        g.addTask { await b.probe(pre + body) }
-                        g.addTask { try? await Task.sleep(nanoseconds: 30_000_000_000); return "TIMEOUT" }
-                        let first = await g.next() ?? "?"
-                        g.cancelAll()
-                        return first
-                    }
-                    LocalVideoLaunch.log("DDAPI \(name): " + r.prefix(900))
-                }
-                LocalVideoLaunch.log("DDAPI done")
-            
-    }
-}
-#endif
 
 #if DEBUG
 /// 搜索分类探针：DOUDUO_SEARCHCAT=1，在隐藏网页里跑各分类搜索接口，只记形状（键名/条数/业务码），不记内容

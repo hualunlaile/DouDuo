@@ -57,13 +57,13 @@ enum DYChatWebSender {
     }
 
     /// 借用全局唯一常驻 `/chat` WebView 执行批次发送；结束后保留 1.5s ACK 缓冲再归还停泊态（绝不拆网页）
-    static func withSession(_ body: (Session) async -> Void) async -> String? {
+    static func withSession(owner: String = "streak", allowWhenMessagesVisible: Bool = false, _ body: (Session) async -> Void) async -> String? {
         await DYLogoutBlock.waitUntilReady(timeout: 1.5)
-        switch DYChatWebSession.shared.acquireBackgroundLease(owner: "streak") {
+        switch DYChatWebSession.shared.acquireBackgroundLease(owner: owner, allowWhenMessagesVisible: allowWhenMessagesVisible) {
         case .failure(let err):
             return err.rawValue
         case .success(let web):
-            defer { DYChatWebSession.shared.releaseBackgroundLease(owner: "streak") }
+            defer { DYChatWebSession.shared.releaseBackgroundLease(owner: owner) }
             let session = Session(web: web)
             await body(session)
             // 留出 1.5s 缓冲让常驻网页完成 ACK 回执与本地持久化，再恢复停泊态
@@ -72,11 +72,11 @@ enum DYChatWebSender {
         }
     }
 
-    /// 单条发送快捷入口（内部复用单实例租约）
+    /// 单条发送快捷入口（内部复用全局唯一 `/chat` 单实例租约，兼容消息页内队列降级代发，绝不双开第二张 `/chat`）
     static func send(_ text: String, conversationID: String, title: String = "",
                      confirm: (() async -> Bool)? = nil) async -> (outcome: Outcome, confirmed: Bool) {
         var result: (Outcome, Bool) = (.notSent("session-error"), false)
-        if let err = await withSession({ session in
+        if let err = await withSession(owner: "chat-queue", allowWhenMessagesVisible: true, { session in
             result = await session.send(text, conversationID: conversationID, title: title, fallbackConfirm: confirm)
         }) {
             return (.notSent(err), false)

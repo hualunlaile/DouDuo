@@ -2083,7 +2083,6 @@ extension EnvironmentValues {
     @Entry var duoCleanScreen = false
 }
 
-
 struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     init(bridge: DouyinBridge, feed: DYFeedModel) {
         self.bridge = bridge
@@ -2111,9 +2110,6 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     /// 签名页和推荐流由 DouyinFeedScreen 持有，两套根视图共用：切换界面模式不重新连接、不换一批视频。
     @ObservedObject var bridge: DouyinBridge
     @ObservedObject var feed: DYFeedModel
-    @AppStorage(DYHashtagFilter.storageKey) private var blockedHashtags = ""
-    @AppStorage(DYFeedExtras.liveKey) private var feedLiveOn = true
-    @AppStorage(DYFeedExtras.adKey) private var feedAdsOn = true
     @Environment(\.dyHashtagFilterPresented) private var hashtagFilterPresented
     @State private var insets = EdgeInsets()
     @State var preloader = DYPreloader()
@@ -2325,213 +2321,19 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
 
     private var loadedFeed: some View {
         chrome.background(DouyinBridgeHost(bridge: bridge).frame(width: 1, height: 1).allowsHitTesting(false))
-        .task {
-            guard !initialized else { return }
-            initialized = true
-            #if DEBUG
-            if ProcessInfo.processInfo.environment["DOUDUO_HASHTAG_FIXTURE"] == "1", !DYOfflineDownloads.shared.isOffline {
-                feed.items = feed.allowedRecommendations(DYFeedModel.hashtagFixtures)
-                currentID = feed.items.first?.id
-                scrollID = currentID
-                return
-            }
-            #endif
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: DYLaunchMute.sessionOptions)
-            try? AVAudioSession.sharedInstance().setActive(true)
-            // 真机流量回归：DOUDUO_AUTOSWIPE=<条数>,<每条秒数> 自动翻页，测边下边播的起播 / 卡顿 / 实际下载量
-            if let spec = ProcessInfo.processInfo.environment["DOUDUO_AUTOSWIPE"] {
-                let parts = spec.split(separator: ",").compactMap { Double($0) }
-                let count = Int(parts.first ?? 20), dwell = parts.count > 1 ? parts[1] : 4
-                Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(6))
-                    for n in 0..<count {
-                        guard let id = currentID, let i = currentIndex, i + 1 < feed.items.count else {
-                            try? await Task.sleep(for: .seconds(2)); continue
-                        }
-                        // 交替：短停（模拟刷走）/ 长停（模拟看完一部分）
-                        let wait = n % 4 == 3 ? dwell * 4 : dwell
-                        try? await Task.sleep(for: .seconds(wait))
-                        advance(from: id, to: feed.items[i + 1].id)
-                    }
-                    DYLiveModel.log("DDAUTOSWIPE done n=\(count)")
-                }
-            }
-            #if DEBUG
-            if ProcessInfo.processInfo.environment["DOUDUO_SELFTEST"] == "1" { Task { await DDSelfTest.run(bridge) } }
-            if ProcessInfo.processInfo.environment["DOUDUO_APITEST"] == "1" { Task { await DDApiProbe.run(bridge) } }
-            if ProcessInfo.processInfo.environment["DOUDUO_SEARCHCAT"] == "1" { Task { await DDSearchCatProbe.run(bridge) } }
-            if ProcessInfo.processInfo.environment["DOUDUO_IMREAD"] == "1" { Task { await DDIMReadProbe.run() } }
-            if ProcessInfo.processInfo.environment["DOUDUO_CLIENTAB"] == "1" { Task { await DDClientABProbe.run() } }
-            if let t = ProcessInfo.processInfo.environment["DOUDUO_IMSEND"], !t.isEmpty { Task { await DDIMSendProbe.run(t) } }
-            if let js = ProcessInfo.processInfo.environment["DOUDUO_CHATJS"], !js.isEmpty { Task { await DDChatJSProbe.run(js) } }
-            if ProcessInfo.processInfo.environment["DOUDUO_COMMENT_STRESS"] != nil { Task { await DDCommentStress.run(bridge) } }
-            if ProcessInfo.processInfo.environment["DOUDUO_LIVEPROBE"] == "1" { Task { await DDFeatureProbe.run(bridge, live: live) } }
-            #if DEBUG
-            if ProcessInfo.processInfo.environment["DOUDUO_APISCAN"] == "1" { Task { await DYApiScanner.run(bridge) } }
-            if ProcessInfo.processInfo.environment["DOUDUO_CPROBE"] == "1" { Task { await DYCommentApiProbe.run(bridge) } }
-            if ProcessInfo.processInfo.environment["DOUDUO_WEBAPI"] == "1" { Task { await DYWebApiProbe.run(bridge) } }
-            if ProcessInfo.processInfo.environment["DOUDUO_IMGUP"] == "1" { Task { await DYWebApiProbe.uploadSmoke(bridge) } }
-            if ProcessInfo.processInfo.environment["DOUDUO_LOGINPROBE"] == "1" { Task { await DYLoginProbe.run(bridge) } }
-            #endif
-            if ProcessInfo.processInfo.environment["DOUDUO_EXPORTTEST"] == "1" { Task { await DDFeatureProbe.exportHeadProbe(bridge) } }
-            // 真机验收用：DOUDUO_STARTLIVE=1 + DOUDUO_AUTOLIVEROOM=1 直接进房，省去手点。
-            if ProcessInfo.processInfo.environment["DOUDUO_AUTOLIVEROOM"] == "1" {
-                Task { @MainActor in
-                    var waited = 0
-                    while live.rooms.isEmpty, waited < 24 {
-                        try? await Task.sleep(for: .milliseconds(500))
-                        waited += 1
-                    }
-                    try? await Task.sleep(for: .milliseconds(800))
-                    if !live.entered, !live.rooms.isEmpty { live.enterRoom() }
-                }
-            }
-            #endif
-            Task { myUser = try? await bridge.selfProfile() }
-            if tab == .live { return }   // 起手就是直播页（调试）时别把推荐流的播放器都拉起来
-            if DYOfflineDownloads.shared.isOffline {
-                await updateOfflineFeed(true)
-                if feed.offlinePlayback { return }
-            }
-            // 秒开：先播上次缓存好、还没看过的；连接抖音 / 拉推荐在后台接着往后补（两套界面共用 DYFeedModel.restoreForLaunch）
-            let handedOff = handoffID.map { id in feed.items.contains { $0.id == id } } ?? false
-            if handedOff, let id = handoffID {
-                // 从另一套界面切过来（init 里已接手进度）：列表原样沿用，不重排、不重新拉推荐
-                DYLiveModel.log("DDHANDOFF id=\(id.suffix(6)) at=\(String(format: "%.1f", resume[id] ?? 0)) n=\(feed.items.count)")
-                currentID = id
-                scrollID = id
-            } else {
-                if let restored = feed.restoreForLaunch() {
-                    resume = restored.positions
-                    currentID = restored.currentID
-                    scrollID = currentID
-                }
-                // 恢复的会话里「当前条之后」是上次的排法：按现在的方向 / 比例重排（当前这条不动）
-                if currentIndex != nil { feed.remix(after: currentIndex, keepAll: true) }
-                // 冷启动先把缓存里的当前条挂上播放器，联网拉推荐放后台。
-                // 原来 await loadMore 会堵住 focusCurrent：接口没回来连缓存视频都不起播。
-                if currentID == nil { currentID = feed.items.first?.id }
-                focusCurrent()
-                Task { @MainActor in
-                    await feed.loadMore(bridge)
-                    if currentID == nil { currentID = feed.items.first?.id }
-                }
-            }
-            #if DEBUG
-            // 用真实作品详情复验元数据显示，不造预览数据、不做账号互动。
-            if !handedOff, let id = ProcessInfo.processInfo.environment["DOUDUO_VIDEO_ID"],
-               let item = try? await bridge.awemeDetail(id) {
-                // 跟推荐流一样走边下边播（不登记的话播放页退成在线直连，复现不了快进卡）
-                if let u = item.play.flatMap(URL.init(string:)) { DYStreamStore.shared.register(item, remote: u) }
-                feed.items = [item]; currentID = item.id; scrollID = item.id
-                focusCurrent()
-            }
-            let env0 = ProcessInfo.processInfo.environment
-            if let d = env0["DOUDUO_LIVEDELAY"], let sec = Double(d) {
-                DispatchQueue.main.asyncAfter(deadline: .now() + sec) { tab = .live }
-            }
-            let env = ProcessInfo.processInfo.environment
-            if let o = env["DOUDUO_OPEN"] {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                switch o {
-                case "search": openSearch()
-                case "mine": showMine = true
-                case "follow": tab = .follow
-                case "author": authorTarget = current?.author
-                case "comments": showComments = true
-                case "messages": showMessages = true
-                case "login": web = DYWebTarget(url: URL(string: "https://www.douyin.com/?recommend=1")!)
-                case "qr": Task { await bridge.debugQRLogin() }
-                case "export": Task { await bridge.debugExportCookies() }
-                case "import": Task { await bridge.debugImportCookies() }
-                default: break
-                }
-            }
-            if env["WUWEI_DEBUG_DOUYIN_ADVANCE"] == "1" {
-                try? await Task.sleep(nanoseconds: 6_000_000_000)
-                if feed.items.count > 1 { withAnimation { currentID = feed.items[1].id } }
-            }
-            if env["WUWEI_DEBUG_DOUYIN_LIVE"] == "1" { tab = .live }
-            if env["WUWEI_DEBUG_DOUYIN_COMMENTS"] == "1" {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                showComments = true
-            }
-            #endif
-        }
-        .task(id: currentID) {
-            // 旧会话没有新增字段：只补当前作品元数据，不换播放地址、不丢进度。
-            guard !feed.offlinePlayback, let id = currentID, feed.items.contains(where: { $0.id == id && $0.publishedAt == nil }),
-                  let detail = try? await bridge.awemeDetail(id), !Task.isCancelled,
-                  let index = feed.items.firstIndex(where: { $0.id == id }) else { return }
-            feed.items[index].publishedAt = detail.publishedAt
-            feed.items[index].aiDeclaration = detail.aiDeclaration
-            saveSession()
-        }
-        .onChange(of: currentID) { old, new in
-            // ⚠️ 宽屏（Duo 内屏）首次布局时 ScrollView 会把 scrollPosition 回写成 nil → 没有「当前条」→ 全部不播、上滑也不认。
-            // 列表非空时把 nil 顶回上一个；刷新 / 重载会先清空列表再置 nil，不受影响。
-            if new == nil, let old, feed.items.contains(where: { $0.id == old }) { currentID = old; return }
-            // 2A 提前起播时收尾动画还没停：等它停了再同步滚动位置，免得和收尾动画抢位置
-            let wait = DYPagingDelegate.settleEndsAt - CACurrentMediaTime()
-            if wait > 0 {
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: UInt64((wait + 0.02) * 1_000_000_000))
-                    if currentID == new { scrollID = new }
-                }
-            } else { scrollID = new }
-            // 滑动起播那一帧的主线程耗时：超 16ms 就是肉眼可见的顿挫，分段记下来定位
-            let t0 = CACurrentMediaTime()
-            DYSwipeProbe.mark("curID(\(new?.suffix(4) ?? "-"))")
-            focusCurrent()
-            let t1 = CACurrentMediaTime()
-            saveSession()
-            let t2 = CACurrentMediaTime()
-            reportWatch(old: old, new: new)
-            let t3 = CACurrentMediaTime()
-            if t3 - t0 > 0.016 {
-                DYLiveModel.log("DDSWIPECOST focus=\(Int((t1-t0)*1000))ms save=\(Int((t2-t1)*1000))ms watch=\(Int((t3-t2)*1000))ms n=\(feed.items.count)")
-            }
-        }
-        // 开 App 时推荐没拉到（签名还没好 / 网络抖一下）：签名一就绪立刻补拉，之后每 2 秒检查一次（补拉本身 3 秒节流）
-        .onReceive(bridge.$signReady) { ok in if ok { refillIfStuck(reason: "sign") } }
-        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in refillIfStuck(reason: "timer") }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            saveSession()
-        }
-        .onReceive(Timer.publish(every: 30, on: .main, in: .common).autoconnect()) { _ in
-            let threads = DYThreadGuard.sample()
-            let vlc = VLCPlayerCensus.snapshot
-            DYLiveModel.log(String(format: "DDMEM 常驻=%.0fMB 缓存条数=%d 暖机=%d 发热=%d 电量模式=%d 线程=%d vlc建=%d vlc释放中=%d", DYMemoryProbe.footprintMB, DYVideoCache.limit, DYPreloader.ahead,
-                                   ProcessInfo.processInfo.thermalState.rawValue, ProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 0,
-                                   threads, vlc.created, vlc.releasing))
-            // 保险：线程过多时收掉预热（预热播放器 + 直播预热），只留正在看的这条，免得一路堆到卡死
-            if DYThreadGuard.pressured {
-                DYLiveModel.log("DDTHREADGUARD threads=\(threads) ≥ \(DYThreadGuard.limit)：收掉预热")
-                preloader.clear()
-                DYFeedLiveWarm.shared.release(reason: "threads")
-            }
-        }
-        .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
-            if DDPlayback.shared.appIsActive { saveSession() }
-        }
-        .onChange(of: feed.items.map(\.id)) { _, _ in feedGrew() }
-        .onChange(of: feed.landscapeWhenWide) { _, _ in remixUpcoming() }
-        .onChange(of: feed.portraitMix) { _, _ in remixUpcoming() }
-        .onReceive(DYOfflineDownloads.shared.$isOffline.removeDuplicates()) { offline in
-            Task { await updateOfflineFeed(offline) }
-        }
-        .onReceive(DYOfflineDownloads.shared.$reachabilityTick) { _ in
-            Task { await recoverStuckEmptyFeed() }
-        }
-        .onReceive(DYOfflineDownloads.shared.$storageRevision) { _ in
-            Task { await refreshOfflineQueueIfNeeded() }
-        }
-        .modifier(DYOfflineAutomaticDownload(ready: initialized && !feed.items.isEmpty && !feed.offlinePlayback) { try await offlineCandidates($0) })
-        .task(id: blockedHashtags + (feedLiveOn ? "|live" : "|nolive") + (feedAdsOn ? "|ad" : "|noad")) { await applyHashtagFilter() }
-        .onDisappear {
-            live.stop()
-            preloader.clear()
-            DDPlayback.shared.endSettingsCover(settingsCoverID)
+        .modifier(DYFeedLifecycle(host: self, feed: feed, live: live, handoffID: handoffID, settingsCoverID: settingsCoverID,
+                                  onLaunch: { Task { myUser = try? await bridge.selfProfile() } },
+                                  debugOpen: debugOpen))
+    }
+
+    /// 调试 DOUDUO_OPEN：需要本界面私有状态的入口
+    private func debugOpen(_ o: String) {
+        switch o {
+        case "mine": showMine = true
+        case "author": authorTarget = current?.author
+        case "messages": showMessages = true
+        case "login": web = DYWebTarget(url: URL(string: "https://www.douyin.com/?recommend=1")!)
+        default: break
         }
     }
 
@@ -2581,7 +2383,9 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             DouyinWebScreen(start: t.url)
         }
         .sheet(isPresented: $showAppLogin, onDismiss: { reloadAfterLogin() }) { DYAppLoginScreen() }
-        .fullScreenCover(isPresented: $showMessages, onDismiss: { DDPlayback.shared.releaseCover(); messagesStartOnMine = false }) {
+        // 不在 onDismiss 里复位 messagesStartOnMine：关掉信息页马上点「我的」时，上一次的 onDismiss 晚于新的打开才到，
+        // 会把刚设好的 true 改回 false，结果进了信息页。每个入口打开时自己设好这个值。
+        .fullScreenCover(isPresented: $showMessages, onDismiss: { DDPlayback.shared.releaseCover() }) {
             // 信息 + 我的融合：点右侧栏「我的」在信息页里原地切换，返回键回到信息（不再跳到另一个全屏页）
             DYMessagesScreen(bridge: bridge, onClose: { showMessages = false },
                              mineContent: AnyView(DYMineScreen(bridge: bridge,
@@ -2628,7 +2432,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                 Task { await refreshNoticeUnread() }
             }
         }
-        .modifier(DYDMBannerModifier(messagesVisible: showMessages, openMessages: { showMessages = true }))
+        .modifier(DYDMBannerModifier(messagesVisible: showMessages, openMessages: { messagesStartOnMine = false; showMessages = true }))
         // 启动查新版本 / 刚升级完显示一次本次更新内容
         .modifier(DDReleaseNotesModifier())
         .onReceive(DYLikeSyncCenter.shared.$lastChange) { feed.applyExternalLikeChange($0) }
@@ -2657,12 +2461,6 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                     }
                 }
         }
-    }
-
-    /// 半折叠按真实折痕切分（同直播 Layout A/B）。
-    /// 拿不到折痕几何（旧系统 / DOUDUO_FOLD 模拟）时返回 nil，调用方回退到比例切分。
-    private func foldPanes(_ geo: GeometryProxy) -> (video: CGRect, panel: CGRect, book: Bool)? {
-        tab == .recommend ? DYDuoMetrics.videoCommentPanes(geo) : nil
     }
 
     /// 一套布局通吃所有状态，且**不换容器**（换容器会重建播放器 → 黑屏 / 重播）：
@@ -2915,7 +2713,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                 .accessibilityValue(t == .recommend && refreshing ? "正在刷新" : tab == t ? "已选择" : "")
             }
             // 「信息」：带字的入口，跟 tab 同款字体；未读红点独立显示
-            Button { showMessages = true } label: {
+            Button { messagesStartOnMine = false; showMessages = true } label: {
                 // 跟左边页签同一结构（文字 + 3pt 下划线位，这里不显示）：页签文字被下划线顶高了 3pt，
                 // 「信息」只有文字就会比「直播」低一截
                 VStack(spacing: 3) {
@@ -3092,7 +2890,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                                 unread: noticeUnread, immersive: DYImmersiveState.shared.on && tab != .live,
                                 onChannel: { tapChannel($0, switchTab: selectTab) },
                                 onMessages: { messagesStartOnMine = false; showMessages = true },
-                                onMine: { messagesStartOnMine = true; showMessages = true },
+                                onMine: { openMineFromMenu() },
                                 onImmersive: { withAnimation(.easeOut(duration: 0.2)) { DYImmersiveState.shared.on = false } },
                                 moreItems: conceptRailMoreItems, progressRing: tab != .live,
                                 onLeft: capsuleOnLeft)
@@ -3342,9 +3140,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                     minimalMenuRow("信息", "bubble.left.and.bubble.right", badge: noticeUnread > 0, id: "douyin.module.messages") {
                         messagesStartOnMine = false; showMessages = true
                     }
-                    minimalMenuRow("我的", "person.crop.circle", id: "douyin.module.mine") {
-                        messagesStartOnMine = true; showMessages = true
-                    }
+                    minimalMenuRow("我的", "person.crop.circle", id: "douyin.module.mine") { openMineFromMenu() }
                 }
                 .padding(.vertical, 8)
                 .frame(minWidth: 170)
@@ -3361,6 +3157,16 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             .accessibilityLabel("切换模块，当前\(tab.title)")
             .accessibilityIdentifier("douyin.module.menu")
             .accessibilityAction { minimalMenuOpen = true }
+    }
+
+    /// 「我的」：iOS 27.1 起在信息页里原地切过去；更早的系统信息页走旧排版、没有「我的」那一栏，
+    /// 直接开独立的「我的」页，否则点「我的」进了信息页
+    private func openMineFromMenu() {
+        if #available(iOS 27.1, *) {
+            messagesStartOnMine = true; showMessages = true
+        } else {
+            showMine = true
+        }
     }
 
     private func minimalMenuRow(_ title: String, _ symbol: String, selected: Bool = false, badge: Bool = false, id: String, action: @escaping () -> Void) -> some View {
@@ -3875,9 +3681,6 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
     /// 签名页和推荐流由 DouyinFeedScreen 持有，两套根视图共用：切换界面模式不重新连接、不换一批视频。
     @ObservedObject var bridge: DouyinBridge
     @ObservedObject var feed: DYFeedModel
-    @AppStorage(DYHashtagFilter.storageKey) private var blockedHashtags = ""
-    @AppStorage(DYFeedExtras.liveKey) private var feedLiveOn = true
-    @AppStorage(DYFeedExtras.adKey) private var feedAdsOn = true
     @Environment(\.dyHashtagFilterPresented) private var hashtagFilterPresented
     @State private var insets = EdgeInsets()
     @State var preloader = DYPreloader()
@@ -3968,7 +3771,6 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
     @State private var topChrome = CGRect.zero
     /// Duo 横置（合屏外屏或完全展开内屏；半折不算）。
     @State private var duoLandscape = false
-    private var titleCentersOnScreen: Bool { duoLandscape && !sidePanelOpen }
     @State private var supportsSidePanel = false
     @State private var measuredSidePanel = false
     @State private var residentComments = false
@@ -4009,6 +3811,17 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
             && DYInlineCommentPlacement.applies(to: commentAweme, enabled: stacksLandscapeComments)
     }
 
+    /// 调试 DOUDUO_OPEN：需要本界面私有状态的入口
+    private func debugOpen(_ o: String) {
+        switch o {
+        case "mine": showMine = true
+        case "author": authorTarget = current?.author
+        case "messages": showMessages = true
+        case "login": web = DYWebTarget(url: URL(string: "https://www.douyin.com/?recommend=1")!)
+        default: break
+        }
+    }
+
     /// 登录页 / 网页关掉后：重开签名页重新读登录态，再刷推荐，推荐流跟着账号走
     private func reloadAfterLogin() {
         DYLikeSyncCenter.shared.reset(reason: "reloadAfterLogin")
@@ -4033,196 +3846,10 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
             else { captionItem = nil }
         }
         .background(DouyinBridgeHost(bridge: bridge).frame(width: 1, height: 1).allowsHitTesting(false))
-        .task {
-            guard !initialized else { return }
-            initialized = true
-            #if DEBUG
-            if ProcessInfo.processInfo.environment["DOUDUO_HASHTAG_FIXTURE"] == "1", !DYOfflineDownloads.shared.isOffline {
-                feed.items = feed.allowedRecommendations(DYFeedModel.hashtagFixtures)
-                currentID = feed.items.first?.id
-                scrollID = currentID
-                return
-            }
-            #endif
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: DYLaunchMute.sessionOptions)
-            try? AVAudioSession.sharedInstance().setActive(true)
-            if let spec = ProcessInfo.processInfo.environment["DOUDUO_AUTOSWIPE"] {
-                let parts = spec.split(separator: ",").compactMap { Double($0) }
-                let count = Int(parts.first ?? 3), dwell = parts.count > 1 ? parts[1] : 3
-                Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(6))
-                    for _ in 0..<count {
-                        try? await Task.sleep(for: .seconds(dwell))
-                        guard let id = currentID, let i = feed.items.firstIndex(where: { $0.id == id }), i + 1 < feed.items.count else { continue }
-                        advance(from: id, to: feed.items[i + 1].id)
-                    }
-                    DYLiveModel.log("DDAUTOSWIPE done n=\(count)")
-                }
-            }
-            #if DEBUG
-            if ProcessInfo.processInfo.environment["DOUDUO_SELFTEST"] == "1" { Task { await DDSelfTest.run(bridge) } }
-            if ProcessInfo.processInfo.environment["DOUDUO_APITEST"] == "1" { Task { await DDApiProbe.run(bridge) } }
-            if ProcessInfo.processInfo.environment["DOUDUO_SEARCHCAT"] == "1" { Task { await DDSearchCatProbe.run(bridge) } }
-            if ProcessInfo.processInfo.environment["DOUDUO_IMREAD"] == "1" { Task { await DDIMReadProbe.run() } }
-            if ProcessInfo.processInfo.environment["DOUDUO_CLIENTAB"] == "1" { Task { await DDClientABProbe.run() } }
-            if let t = ProcessInfo.processInfo.environment["DOUDUO_IMSEND"], !t.isEmpty { Task { await DDIMSendProbe.run(t) } }
-            if let js = ProcessInfo.processInfo.environment["DOUDUO_CHATJS"], !js.isEmpty { Task { await DDChatJSProbe.run(js) } }
-            if ProcessInfo.processInfo.environment["DOUDUO_LIVEPROBE"] == "1" { Task { await DDFeatureProbe.run(bridge, live: live) } }
-            #if DEBUG
-            if ProcessInfo.processInfo.environment["DOUDUO_APISCAN"] == "1" { Task { await DYApiScanner.run(bridge) } }
-            if ProcessInfo.processInfo.environment["DOUDUO_CPROBE"] == "1" { Task { await DYCommentApiProbe.run(bridge) } }
-            if ProcessInfo.processInfo.environment["DOUDUO_WEBAPI"] == "1" { Task { await DYWebApiProbe.run(bridge) } }
-            if ProcessInfo.processInfo.environment["DOUDUO_IMGUP"] == "1" { Task { await DYWebApiProbe.uploadSmoke(bridge) } }
-            if ProcessInfo.processInfo.environment["DOUDUO_LOGINPROBE"] == "1" { Task { await DYLoginProbe.run(bridge) } }
-            #endif
-            if ProcessInfo.processInfo.environment["DOUDUO_EXPORTTEST"] == "1" { Task { await DDFeatureProbe.exportHeadProbe(bridge) } }
-            // 真机验收用：DOUDUO_STARTLIVE=1 + DOUDUO_AUTOLIVEROOM=1 直接进房，省去手点。
-            if ProcessInfo.processInfo.environment["DOUDUO_AUTOLIVEROOM"] == "1" {
-                Task { @MainActor in
-                    var waited = 0
-                    while live.rooms.isEmpty, waited < 24 {
-                        try? await Task.sleep(for: .milliseconds(500))
-                        waited += 1
-                    }
-                    try? await Task.sleep(for: .milliseconds(800))
-                    if !live.entered, !live.rooms.isEmpty { live.enterRoom() }
-                }
-            }
-            #endif
-            if tab == .live { return }   // 起手就是直播页（调试）时别把推荐流的播放器都拉起来
-            if DYOfflineDownloads.shared.isOffline {
-                await updateOfflineFeed(true)
-                if feed.offlinePlayback { return }
-            }
-            // 秒开：先播上次缓存好、还没看过的；连接抖音 / 拉推荐在后台接着往后补（两套界面共用 DYFeedModel.restoreForLaunch）
-            let handedOff = handoffID.map { id in feed.items.contains { $0.id == id } } ?? false
-            if handedOff, let id = handoffID {
-                // 从另一套界面切过来（init 里已接手进度）：列表原样沿用，不重排、不重新拉推荐
-                DYLiveModel.log("DDHANDOFF id=\(id.suffix(6)) at=\(String(format: "%.1f", resume[id] ?? 0)) n=\(feed.items.count)")
-                currentID = id
-                scrollID = id
-            } else {
-                if let restored = feed.restoreForLaunch() {
-                    resume = restored.positions
-                    currentID = restored.currentID
-                    scrollID = currentID
-                }
-                // 恢复的会话里「当前条之后」是上次的排法：按现在的方向 / 比例重排（当前这条不动）
-                if currentIndex != nil { feed.remix(after: currentIndex, keepAll: true) }
-                // 冷启动先把缓存里的当前条挂上播放器，联网拉推荐放后台。
-                // 原来 await loadMore 会堵住 focusCurrent：接口没回来连缓存视频都不起播。
-                if currentID == nil { currentID = feed.items.first?.id }
-                focusCurrent()
-                Task { @MainActor in
-                    await feed.loadMore(bridge)
-                    if currentID == nil { currentID = feed.items.first?.id }
-                }
-            }
-            #if DEBUG
-            // 用真实作品详情复验元数据显示，不造预览数据、不做账号互动。
-            if !handedOff, let id = ProcessInfo.processInfo.environment["DOUDUO_VIDEO_ID"],
-               let item = try? await bridge.awemeDetail(id) {
-                // 跟推荐流一样走边下边播（不登记的话播放页退成在线直连，复现不了快进卡）
-                if let u = item.play.flatMap(URL.init(string:)) { DYStreamStore.shared.register(item, remote: u) }
-                feed.items = [item]; currentID = item.id; scrollID = item.id
-                focusCurrent()
-            }
-            let env0 = ProcessInfo.processInfo.environment
-            if let d = env0["DOUDUO_LIVEDELAY"], let sec = Double(d) {
-                DispatchQueue.main.asyncAfter(deadline: .now() + sec) { tab = .live }
-            }
-            let env = ProcessInfo.processInfo.environment
-            if let o = env["DOUDUO_OPEN"] {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                switch o {
-                case "search": openSearch()
-                case "mine": showMine = true
-                case "follow": tab = .follow
-                case "author": authorTarget = current?.author
-                case "comments": showComments = true
-                case "messages": showMessages = true
-                case "login": web = DYWebTarget(url: URL(string: "https://www.douyin.com/?recommend=1")!)
-                case "qr": Task { await bridge.debugQRLogin() }
-                case "export": Task { await bridge.debugExportCookies() }
-                case "import": Task { await bridge.debugImportCookies() }
-                default: break
-                }
-            }
-            if env["WUWEI_DEBUG_DOUYIN_ADVANCE"] == "1" {
-                try? await Task.sleep(nanoseconds: 6_000_000_000)
-                if feed.items.count > 1 { withAnimation { currentID = feed.items[1].id } }
-            }
-            if env["WUWEI_DEBUG_DOUYIN_LIVE"] == "1" { tab = .live }
-            if env["WUWEI_DEBUG_DOUYIN_COMMENTS"] == "1" {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                showComments = true
-            }
-            #endif
-        }
-        .task(id: currentID) {
-            // 旧会话没有新增字段：只补当前作品元数据，不换播放地址、不丢进度。
-            guard !feed.offlinePlayback, let id = currentID, feed.items.contains(where: { $0.id == id && $0.publishedAt == nil }),
-                  let detail = try? await bridge.awemeDetail(id), !Task.isCancelled,
-                  let index = feed.items.firstIndex(where: { $0.id == id }) else { return }
-            feed.items[index].publishedAt = detail.publishedAt
-            feed.items[index].aiDeclaration = detail.aiDeclaration
-            saveSession()
-        }
-        .onChange(of: currentID) { old, new in
-            // ⚠️ 宽屏（Duo 内屏）首次布局时 ScrollView 会把 scrollPosition 回写成 nil → 没有「当前条」→ 全部不播、上滑也不认。
-            // 列表非空时把 nil 顶回上一个；刷新 / 重载会先清空列表再置 nil，不受影响。
-            if new == nil, let old, feed.items.contains(where: { $0.id == old }) { currentID = old; return }
-            // 2A 提前起播时收尾动画还没停：等它停了再同步滚动位置，免得和收尾动画抢位置
-            let wait = DYPagingDelegate.settleEndsAt - CACurrentMediaTime()
-            if wait > 0 {
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: UInt64((wait + 0.02) * 1_000_000_000))
-                    if currentID == new { scrollID = new }
-                }
-            } else { scrollID = new }
-            // 滑动起播那一帧的主线程耗时：超 16ms 就是肉眼可见的顿挫，分段记下来定位
-            let t0 = CACurrentMediaTime()
-            DYSwipeProbe.mark("curID(\(new?.suffix(4) ?? "-"))")
-            focusCurrent()
-            let t1 = CACurrentMediaTime()
-            saveSession()
-            let t2 = CACurrentMediaTime()
-            reportWatch(old: old, new: new)
-            let t3 = CACurrentMediaTime()
-            if t3 - t0 > 0.016 {
-                DYLiveModel.log("DDSWIPECOST focus=\(Int((t1-t0)*1000))ms save=\(Int((t2-t1)*1000))ms watch=\(Int((t3-t2)*1000))ms n=\(feed.items.count)")
-            }
-        }
+        .modifier(DYFeedLifecycle(host: self, feed: feed, live: live, handoffID: handoffID, settingsCoverID: settingsCoverID,
+                                  debugOpen: debugOpen))
         // 侧栏作者主页与视频并排时，划到下一条视频要换成新视频作者的主页
         .onChange(of: commentAweme?.id) { _, _ in followAuthorPane() }
-        // 开 App 时推荐没拉到（签名还没好 / 网络抖一下）：签名一就绪立刻补拉，之后每 2 秒检查一次（补拉本身 3 秒节流）
-        .onReceive(bridge.$signReady) { ok in if ok { refillIfStuck(reason: "sign") } }
-        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in refillIfStuck(reason: "timer") }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            saveSession()
-        }
-        .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
-            if DDPlayback.shared.appIsActive { saveSession() }
-        }
-        .onChange(of: feed.items.map(\.id)) { _, _ in feedGrew() }
-        .onChange(of: feed.landscapeWhenWide) { _, _ in remixUpcoming() }
-        .onChange(of: feed.portraitMix) { _, _ in remixUpcoming() }
-        .onReceive(DYOfflineDownloads.shared.$isOffline.removeDuplicates()) { offline in
-            Task { await updateOfflineFeed(offline) }
-        }
-        .onReceive(DYOfflineDownloads.shared.$reachabilityTick) { _ in
-            Task { await recoverStuckEmptyFeed() }
-        }
-        .onReceive(DYOfflineDownloads.shared.$storageRevision) { _ in
-            Task { await refreshOfflineQueueIfNeeded() }
-        }
-        .modifier(DYOfflineAutomaticDownload(ready: initialized && !feed.items.isEmpty && !feed.offlinePlayback) { try await offlineCandidates($0) })
-        .task(id: blockedHashtags + (feedLiveOn ? "|live" : "|nolive") + (feedAdsOn ? "|ad" : "|noad")) { await applyHashtagFilter() }
-        .onDisappear {
-            live.stop()
-            preloader.clear()
-            DDPlayback.shared.endSettingsCover(settingsCoverID)
-        }
         .environment(\.dyOpenCommentAuthor, { a in showComments = false; authorTarget = a })
         .environment(\.dyOpenSettings, { showSettings = true })
         .sheet(isPresented: $showSettings, onDismiss: {
@@ -4895,7 +4522,6 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
         return out
     }
 
-
 }
 
 private extension Double {
@@ -5137,7 +4763,11 @@ struct DYUpstreamVideoPage: View {
         .onAppear { if isCurrent, onBack == nil { DYBoostRouter.shared.adopt(boost) } }
         // 弹幕：轮到这条时才拉（一次拉整条视频的）——共用 DYDanmakuModel
         .task(id: isCurrent) { await dm.load(item, isCurrent: isCurrent, bridge: bridge) }
+        .onReceive(bridge?.$authorFollowStates.eraseToAnyPublisher() ?? Just([:]).eraseToAnyPublisher()) { states in
+            followedOverride = item.author.secUid.flatMap { states[$0] } ?? item.author.uid.flatMap { states[$0] }
+        }
     }
+    @State private var followedOverride: Bool?
 
     private func sendDanmaku() {
         Task { if await dm.send(item, bridge: bridge, onToast: onToast) { danmakuFocused = false } }
@@ -5219,7 +4849,8 @@ struct DYUpstreamVideoPage: View {
                         .overlay(Circle().stroke(fg.opacity(0.9), lineWidth: 1))
                         .overlay(alignment: .bottomTrailing) {
                             // 已关注：绿色对勾；未关注：红色加号。follow_status > 0 即已关注（互关为 2）。
-                            let followed = (item.author.follow ?? 0) > 0
+                            // 主页 / 右侧加号里关注过的以 bridge 记下的为准，返回后立即变对勾
+                            let followed = followedOverride ?? ((item.author.follow ?? 0) > 0)
                             DYAuthorFollowMark(followed: followed)
                                 .offset(x: 3, y: 3)
                                 .accessibilityIdentifier(followed ? "douyin.author.followed" : "douyin.author.notfollowed")
@@ -5514,6 +5145,11 @@ struct DYClassicVideoPage: View {
     @Environment(\.duoInlineVideoNavigation) private var inlineNavigation
     @Environment(\.dyConceptChrome) private var conceptChrome
     @AppStorage(DYConceptMetrics.capsuleLeftKey) private var capsuleLeftSetting = false
+    @AppStorage(DYDuoStatusPrefs.alignOuterKey) private var alignOuter = false
+    @AppStorage(DYDuoStatusPrefs.alignInnerKey) private var alignInner = true
+    private var alignsToStatusColumn: Bool {
+        !capsuleOnLeft && DYDuoMetrics.isDuoHardware && (hingeClosed ? alignOuter : alignInner)
+    }
     /// 设置「胶囊靠左」：右边的互动胶囊换到左缘，文案跟着右移
     private var capsuleOnLeft: Bool { capsuleLeftSetting }
     @Environment(\.dyStacksLandscapeComments) private var stacksLandscapeComments
@@ -5742,6 +5378,8 @@ struct DYClassicVideoPage: View {
                             .padding(.trailing, max(0, DYConceptMetrics.edge + frame.maxX - window.maxX))
                             .padding(.bottom, max(0, DYConceptMetrics.centeredRailBottom(screenHeight: window.height, railHeight: layout.height)
                                                   + frame.maxY - window.maxY))
+                            // 主页里点开的视频也要跟首页一样让开右侧时间 / 电池那一列（原来没让，按钮列压在状态列下面）
+                            .modifier(DYStatusColumnAlign(enabled: alignsToStatusColumn && frame.maxX >= window.maxX - 1, tag: "page"))
                             .animation(.easeOut(duration: 0.2), value: layout)
                     }
                 }
@@ -5989,7 +5627,7 @@ struct DYClassicVideoPage: View {
                     .foregroundStyle(theme.media.onMediaSecondary.color(for: scheme))
                     .lineLimit(1).minimumScaleFactor(0.7)
             }
-            .frame(width: DYRailCapsule.width, height: l.rowHeight, alignment: .top)
+            .frame(width: DYConceptMetrics.width, height: l.rowHeight, alignment: .top)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -7674,7 +7312,6 @@ struct DYSignWaitHint: View {
     }
 }
 
-
 /// 进度弧：CAShapeLayer + 隐式动画（补间在渲染服务里跑，不占主线程）
 private struct DDRingArc: UIViewRepresentable {
     let fraction: Double
@@ -7727,7 +7364,6 @@ final class DDRingArcView: UIView {
         CATransaction.commit()
     }
 }
-
 
 /// TikTok 概念版底部那排的一格：图标左、数字右，四格等宽、内容靠左。视频页和推荐流直播共用。
 struct DYTikTokBarButton: View {
@@ -7785,7 +7421,6 @@ enum DYTikTokBar {
     /// 行高 40、中线离底 42：底边 22；没有底部安全区的机器至少留 12
     static func bottom(_ inset: CGFloat) -> CGFloat { max(inset - 12, 12) }
 }
-
 
 /// 博主名上面的「弹」：点了弹出发弹幕输入框
 enum DYDanmakuEntry {

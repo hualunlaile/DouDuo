@@ -1083,6 +1083,7 @@ struct DYHingeStateRoot: ViewModifier {
                     guard context.hinge?.status != nil else { return }
                     closed = context.hinge?.status == .closed
                     fullyOpen = context.hinge?.status == .fullyOpen
+                    DYCapsuleSize.shared.unfolded = !closed
                 }
         } else {
             content

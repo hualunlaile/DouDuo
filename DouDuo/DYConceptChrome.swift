@@ -8,15 +8,15 @@ enum DYConceptMetrics {
     /// 概念简洁转发对话框的显示比例：原尺寸的 0.9
     static let forwardBubbleScale: CGFloat = 0.9
     /// 两根胶囊同宽，与简洁模式的按钮胶囊一致
-    static let width: CGFloat = DYRailCapsule.width
+    static var width: CGFloat { (DYRailCapsule.width * DYCapsuleSize.scale).rounded() }
     /// 离屏幕右缘、底缘：底边要高过屏幕右下角圆弧，否则胶囊下端被圆角切掉
     static let edge: CGFloat = 6
     static let bottom: CGFloat = 34
     /// 作者头像与按钮胶囊顶端圆弧同心：头像直径 = 胶囊宽 - 2 × 这个边距
-    static let avatarInset: CGFloat = 4
+    static var avatarInset: CGFloat { 4 * DYCapsuleSize.scale }
     static var avatarDiameter: CGFloat { width - avatarInset * 2 }
-    static let navItemHeight: CGFloat = 36
-    static let navPadding: CGFloat = 4
+    static var navItemHeight: CGFloat { (36 * DYCapsuleSize.scale).rounded() }
+    static var navPadding: CGFloat { 4 * DYCapsuleSize.scale }
     static let railSpacing: CGFloat = 2
     /// 「更多」面板每格宽度
     static let moreTile: CGFloat = 70
@@ -421,7 +421,7 @@ struct DYConceptNavCapsule: View {
     @ViewBuilder
     private func cell(_ e: Entry, index i: Int) -> some View {
         let glyph = Image(systemName: e.icon)
-            .font(.system(size: 19, weight: e.selected ? .semibold : .regular, design: .rounded))
+            .font(.system(size: 19 * DYCapsuleSize.scale, weight: e.selected ? .semibold : .regular, design: .rounded))
             .foregroundStyle(navGlyph.opacity(e.selected ? 1 : 0.62))
             // 彩虹 / 透明底颜色不定（黄色段、浅色画面）：图标垫一层淡阴影，任何底色都看得清
             .shadow(color: Color.black.opacity(navGlyphShadow ? 0.5 : 0), radius: 1.5, y: 0.5)
@@ -557,7 +557,7 @@ struct DYConceptRailLabel: View {
                 .foregroundStyle(theme.media.onMediaSecondary.color(for: scheme))
                 .lineLimit(1).minimumScaleFactor(0.7)
         }
-        .frame(width: DYRailCapsule.width, height: 50 * k, alignment: .top)
+        .frame(width: DYConceptMetrics.width, height: 50 * k, alignment: .top)
         .contentShape(Rectangle())
     }
 }
@@ -769,7 +769,11 @@ struct DYConceptRailLayout: Equatable {
     /// 概念简洁不放头像（作者在左下）
     var showsAvatar = true
 
-    static let full = DYConceptRailLayout(glyph: 0.95, spacing: 8, avatar: DYConceptMetrics.avatarDiameter, number: 10)
+    /// 满尺寸跟设置「胶囊大小」走（折叠屏展开默认放大）
+    static var full: DYConceptRailLayout {
+        let s = DYCapsuleSize.scale
+        return DYConceptRailLayout(glyph: 0.95 * s, spacing: 8 * s, avatar: DYConceptMetrics.avatarDiameter, number: (10 * s).rounded())
+    }
     /// 再小就点不准了：图标 60%（约 16pt 字形、30pt 行高），头像 26pt
     static let minimum = DYConceptRailLayout(glyph: 0.6, spacing: 0, avatar: 26, number: 9)
 
@@ -924,4 +928,28 @@ struct DYStatusColumnAlign: ViewModifier {
         lastProbe = probe
         DYLiveModel.log("DDRAILALIGN " + probe)
     }
+}
+
+/// 设置「胶囊大小」：概念模式右缘两根胶囊（按钮列 + 导航胶囊）整体缩放。
+/// 没手动调过 = 自动：Duo 展开（内屏）放大到 1.2，合上的外屏、直板机 1.0。调过就按滑条的值，所有屏幕一样。
+/// 用 @Observable：各处 body 读 DYConceptMetrics.width 等时顺带登记依赖，拖滑条 / 开合手机时胶囊跟着重画。
+@MainActor @Observable
+final class DYCapsuleSize {
+    static let shared = DYCapsuleSize()
+    static let key = "douyin_concept_capsule_scale_v1"
+    static let range: ClosedRange<Double> = 0.85...1.5
+    static let autoUnfolded: Double = 1.2
+    /// 0 = 自动
+    var user: Double = UserDefaults.standard.double(forKey: DYCapsuleSize.key) {
+        didSet { UserDefaults.standard.set(user, forKey: Self.key) }
+    }
+    /// 由根视图 DYHingeStateRoot 按铰链状态写入
+    var unfolded = false
+    /// 首页正中正在显示调节滑块（设置里点「胶囊大小」打开）
+    var adjusting = false
+
+    var auto: Double { DYDuoMetrics.isDuoHardware && unfolded ? Self.autoUnfolded : 1 }
+    var value: Double { user > 0 ? min(Self.range.upperBound, max(Self.range.lowerBound, user)) : auto }
+
+    nonisolated static var scale: CGFloat { MainActor.assumeIsolated { CGFloat(shared.value) } }
 }

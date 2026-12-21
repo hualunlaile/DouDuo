@@ -414,33 +414,51 @@ struct DYUpstreamNativeForwardPanel: View {
         return loading ? "正在加载分享联系人…" : "暂无可分享的联系人"
     }
 
-    private var actionRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: WuWeiDesign.Spacing.sm) {
-                ForEach(actions) { action in
-                    Button { onAction(action.id) } label: {
-                        VStack(spacing: WuWeiDesign.Spacing.md) {
-                            Image(systemName: action.symbol)
-                                .font(.title2.weight(.semibold))
-                                .frame(width: avatarSize, height: avatarSize)
-                                .background(Color(uiColor: .systemBackground), in: Circle())
-                                .accessibilityHidden(true)
-                            Text(action.title)
-                                .font(.subheadline)
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .frame(width: itemWidth)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(action.title)
-                    .accessibilityIdentifier("douyin.forward.action.\(action.id)")
+    /// 概念版对话框（bare）挨着分享键往左长，底部横排时分享键在第 4 格，框比较窄：
+    /// 原样排得下就原样；排不下先缩小一档让 4 个都露全，实在不行再横向滑（原来「其他」被切一半）
+    @ViewBuilder private var actionRow: some View {
+        if bare {
+            ViewThatFits(in: .horizontal) {
+                actionItems(compact: false).padding(.horizontal, inset)
+                actionItems(compact: true).padding(.horizontal, WuWeiDesign.Spacing.sm)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    actionItems(compact: true).padding(.horizontal, WuWeiDesign.Spacing.sm)
                 }
             }
-            .padding(.horizontal, inset)
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+                actionItems(compact: false).padding(.horizontal, inset)
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func actionItems(compact: Bool) -> some View {
+        HStack(alignment: .top, spacing: compact ? 2 : WuWeiDesign.Spacing.sm) {
+            ForEach(actions) { action in
+                Button { onAction(action.id) } label: {
+                    VStack(spacing: compact ? WuWeiDesign.Spacing.sm : WuWeiDesign.Spacing.md) {
+                        Image(systemName: action.symbol)
+                            .font(compact ? .title3.weight(.semibold) : .title2.weight(.semibold))
+                            .frame(width: compact ? 44 : avatarSize, height: compact ? 44 : avatarSize)
+                            .background(Color(uiColor: .systemBackground), in: Circle())
+                            .accessibilityHidden(true)
+                        Text(action.title)
+                            .font(compact ? .footnote : .subheadline)
+                            .lineLimit(compact ? 1 : nil)
+                            .minimumScaleFactor(compact ? 0.8 : 1)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(width: compact ? 52 : itemWidth)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(action.title)
+                .accessibilityIdentifier("douyin.forward.action.\(action.id)")
+            }
+        }
     }
 }
 

@@ -239,12 +239,6 @@ enum DYMedia {
         h["Referer"] = "https://live.douyin.com/"
         return h
     }
-    /// 直播 HLS：CDN 认 live.douyin.com 的 Referer，不带会 403（表现为一直转圈/黑屏）
-    static func liveAsset(_ url: URL) -> AVURLAsset {
-        var h = headers
-        h["Referer"] = "https://live.douyin.com/"
-        return AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": h])
-    }
 }
 
 extension PlayerPage {
@@ -2657,7 +2651,6 @@ struct PlayerPage: View {
     }
 }
 
-
 #if DEBUG
 enum DDLaunch { static let t0 = Date() }
 /// 调试：播放状态写进 Documents/ddlog.txt，真机上用 devicectl copy 拉回来看
@@ -2771,7 +2764,6 @@ final class PlayerUIView: UIView {
     }
 }
 
-
 extension AVPlayer {
     private static var softGen = 0
     /// 变速指令已发出、还没真正生效的那 35ms：避免定时拉回重复触发
@@ -2809,7 +2801,6 @@ extension AVPlayer {
 enum DYResumePolicy {
     static func shouldResumeAfterBackground(userPaused: Bool) -> Bool { !userPaused }
 }
-
 
 /// 诊断：长按加速/松手前后 1 秒的掉帧与播放器状态（DDBOOST）
 @MainActor enum DYBoostProbe {
@@ -2868,7 +2859,6 @@ enum DYResumePolicy {
         @objc func tick(_ l: CADisplayLink) { MainActor.assumeIsolated { DYBoostProbe.frame(l.timestamp) } }
     }
 }
-
 
 /// 播放进度（见 PlayerPage.clock）：只让读它的小视图跟着刷新
 @MainActor final class DDPlaybackClock: ObservableObject {

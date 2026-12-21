@@ -59,18 +59,6 @@ final class DYCookieJar {
         if !list.isEmpty { save() }
     }
 
-    func absorbCookie(_ line: String) {
-        let parts = line.components(separatedBy: ";")
-        guard let first = parts.first else { return }
-        let kv = first.components(separatedBy: "=")
-        guard kv.count >= 2 else { return }
-        let name = kv[0].trimmingCharacters(in: .whitespaces)
-        let value = kv.dropFirst().joined(separator: "=").trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty else { return }
-        if value.isEmpty || value == "deleted" { cookies.removeValue(forKey: name) } else { cookies[name] = value }
-        save()
-    }
-
     func pullFromWebKit(tag: String) async {
         let all = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
         var web: [String: String] = [:]

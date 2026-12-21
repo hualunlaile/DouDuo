@@ -36,7 +36,10 @@ struct DYChatTextEditor: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
-        view.isEditable = editable
+        // 发送中不改 isEditable：UITextView 设成不可编辑会立刻丢焦点收键盘（每发一条都要重点输入框）。
+        // 改成拦住输入（shouldChangeTextIn 返回 false），键盘留着，发完接着打
+        if view.isFirstResponder || editable { if !view.isEditable { view.isEditable = true } }
+        else if view.isEditable { view.isEditable = false }
         if view.text != text, view.markedTextRange == nil {
             context.coordinator.updating = true
             let selection = view.selectedRange
@@ -68,6 +71,9 @@ struct DYChatTextEditor: UIViewRepresentable {
         var updating = false
         init(_ parent: DYChatTextEditor) { self.parent = parent }
         func textViewDidBeginEditing(_ textView: UITextView) { parent.focused = true }
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            parent.editable
+        }
         func textViewDidEndEditing(_ textView: UITextView) {
             if !updating && parent.focused { parent.focused = false }
         }

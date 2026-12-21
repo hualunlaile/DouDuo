@@ -41,6 +41,13 @@ check("昵称经 authorLink 包裹", "authorLink(c) { Text(c.name)" in row)
 check("没有新增开关（不引入新的 AppStorage 键）",
       not re.search(r"@AppStorage\([^)]*(comment|avatar|author)[^)]*\)", src, re.I))
 
+# 列表播放器（我的作品、作者作品、搜索、历史、消息里打开的视频）也要接上，否则点头像没反应
+ext = (root / "DouDuo" / "DouyinExtras.swift").read_text(encoding="utf-8")
+lp = re.search(r"struct DYListPlayer: View \{.*?\n\}\n", ext, re.S)
+lp = lp.group(0) if lp else ""
+check("列表播放器注入了评论作者回调", ".environment(\\.dyOpenCommentAuthor" in lp)
+check("列表播放器先收评论再开主页", "showComments = false" in lp and "openAuthor(a)" in lp)
+
 if failures:
     print(f"{len(failures)} 项检查失败")
     sys.exit(1)

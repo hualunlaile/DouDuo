@@ -18,6 +18,12 @@ final class DYChatComposerModel: ObservableObject {
     private var nativeChain: Task<Void, Never>?
     /// 原生确定没发出去：下一次点发送改走网页输入框
     private var nativeBypassOnce = false
+    /// 后台代发进行中（排队的文字正写进网页输入框发出）：此时不拿网页草稿覆盖本地正在打的字
+    private var queuedSending = 0
+    /// 网页输入框一直没连上时的兜底：另开一张看不见的私信网页代发（同续火花），参数（会话 id 不带前缀、文字）
+    var detachedSend: ((String, String) async -> DYChatSendOutcome)?
+    /// 等主私信网页连上的最长时间，超时改走兜底
+    var webWaitLimit: Duration = .seconds(20)
     var canSend: Bool { ready && !deliveryUncertain && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var height: CGFloat = 44
     var bottomInset: CGFloat { isEditing ? 8 : 24 }
@@ -61,9 +67,10 @@ final class DYChatComposerModel: ObservableObject {
         editRevision += 1
     }
 
-    /// 原生发文字打开时：不等后台网页切到这条会话，输入框立刻可用（网页连上后再补表情 / 图片等能力）
+    /// 原生聊天打开时：不等后台网页切到这条会话，输入框立刻可用（网页连上后再补表情 / 图片等能力）。
+    /// 发文字照旧走网页输入框，只是点发送后排队在后台等网页连上再发（见 sendQueued）。
     func attachNative(id: String) {
-        guard DYNativeSwitch.imText.on, id.hasPrefix("conversation:") else { return }
+        guard id.hasPrefix("conversation:") else { return }
         if conversationID != id {
             disconnect()
             conversationID = id
@@ -87,10 +94,10 @@ final class DYChatComposerModel: ObservableObject {
             conversationID = id
             self.web = web
         }
-        guard !working else { return }
+        guard !working, queuedSending == 0 else { return }
         let revision = editRevision
         guard let snapshot = try? await DYChatComposerBridge.read(web, id: id, height: height, bottom: bottomInset),
-              !Task.isCancelled, conversationID == id, editRevision == revision, !working else { return }
+              !Task.isCancelled, conversationID == id, editRevision == revision, !working, queuedSending == 0 else { return }
         if !ready {
             let draft = drafts.removeValue(forKey: id)
             acknowledgedText = draft?.previous ?? snapshot.text
@@ -264,12 +271,91 @@ final class DYChatComposerModel: ObservableObject {
         }
     }
 
+    /// 发文字跟转发视频一个思路：点发送立刻清空输入框、气泡先上屏，真正的发送在后台排队做——
+    /// 等主私信网页连上这条会话，把字写进官方输入框再点官方发送；等不到就另开一张后台网页代发。
+    /// 只发一次：没发出去把字放回输入框，结果不明标出来，绝不自动重发。
+    private func sendQueued() {
+        let id = conversationID
+        let scope = accountScope
+        let draft = text
+        let convID = String(id.dropFirst("conversation:".count))
+        let clientID = "local-" + UUID().uuidString.lowercased()
+        error = nil
+        replaceLocalText("")
+        onNativeStart?(draft, clientID)
+        DYLiveModel.log("DDCHAT send via=queue len=\(draft.count) web=\(web != nil)")
+        let previousSend = nativeChain
+        nativeChain = Task { [weak self] in
+            await previousSend?.value
+            guard let self else { return }
+            let t0 = Date()
+            // 等主私信网页接上这条会话（打开聊天时 attachComposer 在后台切网页）
+            let deadline = ContinuousClock.now + self.webWaitLimit
+            while self.web == nil, self.conversationID == id, ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            var outcome: DYChatSendOutcome
+            var via = "web"
+            if let web = self.web, self.conversationID == id, self.accountScope == scope {
+                self.queuedSending += 1
+                outcome = await self.sendThroughWeb(web, id: id, draft: draft)
+                self.queuedSending -= 1
+                // 连发节拍保护：给官方 ProseMirror/Slate 编辑器 280ms 结算窗口，避免下一条文字粘连
+                try? await Task.sleep(for: .milliseconds(280))
+            } else if let detached = self.detachedSend, self.accountScope == scope {
+                via = "detached"
+                outcome = await detached(convID, draft)
+            } else {
+                via = "none"
+                outcome = .failed
+            }
+            DYLiveModel.log("DDCHAT send via=queue-\(via) \(outcome) ms=\(Int(Date().timeIntervalSince(t0) * 1000))")
+            self.onNativeResult?(convID, clientID, outcome)
+            guard self.conversationID == id, self.accountScope == scope else { return }
+            switch outcome {
+            case .sent: break
+            case .unconfirmed:
+                self.deliveryUncertain = true
+                self.error = "发送结果未确认，请先查看聊天记录。"
+            case .failed:
+                if self.text.isEmpty { self.replaceLocalText(draft) }
+                self.error = "没发出去，请再点一次发送。"
+            }
+        }
+    }
+
+    /// 主私信网页的官方输入框代发一条：写草稿 → 点官方发送 → 输入框清空算网页已提交
+    private func sendThroughWeb(_ web: WKWebView, id: String, draft: String) async -> DYChatSendOutcome {
+        // 以网页当前草稿为准（刚连上时本地还没同步过网页里残留的字）
+        let current = (try? await DYChatComposerBridge.read(web, id: id, height: height, bottom: bottomInset))?.text ?? acknowledgedText
+        do {
+            _ = try await DYChatComposerBridge.edit(web, id: id, previous: current, text: draft)
+        } catch {
+            return .failed
+        }
+        acknowledgedText = draft
+        do {
+            let result = try await DYChatComposerBridge.act(web, id: id, action: .send, expected: draft,
+                                                           selection: NSRange(location: (draft as NSString).length, length: 0))
+            acknowledgedText = result.text
+            return result.text.isEmpty ? .sent : .unconfirmed
+        } catch {
+            if (error as? DYChatComposerBridge.EditFailure) == .sendUnavailable { return .failed }
+            return .unconfirmed
+        }
+    }
+
     func perform(_ action: DYChatComposerBridge.Action) async {
         guard !working, ready, action != .send || canSend else { return }
         if action == .send, DYNativeSwitch.imText.on, conversationID.hasPrefix("conversation:"), !nativeBypassOnce {
             sendNativeOptimistic()
             return
         }
+        if action == .send, conversationID.hasPrefix("conversation:") {
+            sendQueued()
+            return
+        }
+        guard queuedSending == 0 else { error = "上一条还在发送，请稍等。"; return }
         nativeBypassOnce = false
         working = true
         defer { working = false }

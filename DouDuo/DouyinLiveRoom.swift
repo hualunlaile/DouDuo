@@ -1331,16 +1331,6 @@ final class DYLiveModel: ObservableObject {
         }
     }
 
-    /// 一级分类「关注」：把整条流换成关注主播的开播列表，仍可上下滑换台
-    func openFollowed(_ bridge: DouyinBridge) {
-        guard !followLive.isEmpty else { return }
-        zone = nil; reset()
-        rooms = followLive; currentID = followLive.first?.id
-        followedOnly = true // 关注列表到末尾不能混入推荐直播。
-        fetchedAt = Date()
-        Self.log("DDLIVE_FOLLOWED count=\(followLive.count)")
-    }
-
     /// 一级分类「精选」：不论之前是关注列表还是游戏专区，都回到推荐直播流
     func backToFeatured(_ bridge: DouyinBridge) {
         zone = nil; reset()
@@ -1627,7 +1617,6 @@ struct DYLiveVideoHost: UIViewRepresentable {
         }
     }
 }
-
 
 /// 简洁 / 极简模块菜单发给直播页的一次性动作。token 变化才会再次触发。
 struct DYLiveModuleRequest: Equatable {
@@ -2307,7 +2296,6 @@ struct DYLiveFeed: View {
         pick.cancel()
         followPick = pick
     }
-
 
     /// 替换原「我的关注」入口：有关注主播在播才出现。不再写「N 位正在直播」，只叠 3 个红圈头像 + 「+N」角标，
     /// 点开是一排头像，点头像直接进直播间。

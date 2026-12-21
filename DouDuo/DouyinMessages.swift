@@ -214,7 +214,6 @@ final class DYMessageCache: ObservableObject {
     @Published private(set) var hasSession = false
     var accountScope: String { scope }
     private var refreshing = Set<String>()
-    private var friendsRefreshing = Set<String>()
     private var lastSavedData: Data?
     /// 缓存落盘：JSON 编码 + 原子写全部放并发队列，主线程不再被几百 KB 的编码/写盘卡住。
     /// 同一时刻只跑一次，期间新的 save() 只更新「待写快照」，结束时写最新那份。
@@ -657,7 +656,6 @@ enum DYMsgRoute: Hashable {
         case .stranger: "陌生人消息"
         }
     }
-    var isNotice: Bool { self != .stranger }
 
     /// 退出分类要标已读的服务端分组号
     var readGroups: [Int] {
@@ -725,7 +723,13 @@ struct DYMessagesScreen: View {
     var startsOnMine = false
     /// 概念简洁：右下角换成首页那根导航胶囊（推荐 / 直播 / 信息 / 我的 / 更多），参数 = 当前是否在「我的」、切信息/我的
     var conceptNav: ((Bool, Int, @escaping (Bool) -> Void) -> AnyView)? = nil
-    @State private var showingMine = false
+    /// 用户在页内切过就以它为准；没切过时按 startsOnMine 决定。不用 onAppear 再改：
+    /// 有的系统版本上那一下没生效，点「我的」进来停在了信息页
+    @State private var mineChoice: Bool?
+    private var showingMine: Bool {
+        get { mineChoice ?? (startsOnMine && mineContent != nil) }
+        nonmutating set { mineChoice = newValue }
+    }
     /// 「我的」第一次切过去后就常驻（隐藏而不销毁），之后信息 ⇄ 我的来回切不再重建、不重拉资料和作品
     @State private var mineMounted = false
     let onWeb: (URL) -> Void
@@ -830,7 +834,6 @@ struct DYMessagesScreen: View {
             GeometryReader { safeGeometry in
                 messageContent
                     .onChange(of: safeGeometry.safeAreaInsets.top, initial: true) { _, value in messageTopInset = value }
-                    .onAppear { if startsOnMine, mineContent != nil { showingMine = true } }
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("douyin.messages.root")
                     .modifier(DYSystemTabBar(hidden: !sidebarVisible && navigation.hasDetail && !keepsSharedChatDock,
@@ -988,6 +991,7 @@ struct DYMessagesScreen: View {
                     Task { try? await Task.sleep(for: .milliseconds(600)); await nativeChat.refreshLatest() }
                 }
             }
+            composer.detachedSend = Self.detachedChatSend
             composer.onImageSent = { [weak nativeChat] in
                 guard DYNativeChat.enabled, let nativeChat else { return }
                 nativeChat.bumpPolling()
@@ -1615,13 +1619,6 @@ struct DYMessagesScreen: View {
         let panel = cache.strangerUnread ?? strangerConversations.reduce(0) { $0 + (Int($1.badge) ?? 0) }
         return panel + unfollowedConversations.reduce(0) { $0 + (Int($1.badge) ?? ($1.badge.isEmpty ? 0 : 1)) }
     }
-    private var strangerSummary: String {
-        if let first = unfollowedConversations.first ?? cache.strangerRows.first {
-            return first.preview.isEmpty ? first.name : "\(first.name)：\(first.preview)"
-        }
-        guard let box = strangerConversations.first else { return "非好友发来的私信" }
-        return box.preview.isEmpty ? "非好友发来的私信" : box.preview
-    }
     private var friendConversations: [DYConversationRow] { conversations.filter { !$0.stranger && !cache.isUnfollowed($0) && cache.hiddenConversations[$0.id] == nil } }
     private var unfollowedConversations: [DYConversationRow] { conversations.filter { cache.isUnfollowed($0) } }
     private var strangerConversations: [DYConversationRow] { conversations.filter(\.stranger) }
@@ -1890,7 +1887,7 @@ struct DYMessagesScreen: View {
         composerAttachFailed = nil
         composerAttachCode = nil
         composer.setAccountScope(cache.accountScope)
-        composer.attachNative(id: row.id)
+        if !row.stranger { composer.attachNative(id: row.id) }
         composerAttach = Task { await attachComposer(row) }
         await nativeChat.open(row.id)
         markChatRead(row.id, fallbackLast: row.lastMessageID)
@@ -1921,6 +1918,32 @@ struct DYMessagesScreen: View {
         Task { await DYChatOpener.reportRead(rowID, web: web) }
     }
 
+    /// 主私信网页未就绪或用户已切离当前会话：复用全局唯一常驻 `/chat` WebView 单实例租约代发，
+    /// 首选零网络网页内存态确认（inPageConfirmed），仅降级最多 2 次低频回查（3s 间隔），严禁 12 次高频轮询与双开 `/chat` 触发 KICK
+    private static func detachedChatSend(_ convID: String, _ text: String) async -> DYChatSendOutcome {
+        let c = try? await DYNativeIM.shared.conversation(convID)
+        var recent: [DYIMMessage] = []
+        if let c { recent = (try? await DYNativeIM.shared.recentMessages(c, limit: 30)) ?? [] }
+        let baseline = DYIMMessageBaseline(serverIDs: Set(recent.map(\.serverID)),
+                                           clientIDs: Set(recent.map(\.clientID).filter { !$0.isEmpty }))
+        let since = UInt64(Date().timeIntervalSince1970 * 1000)
+        var state: DYIMDelivery = .missing
+        let (outcome, confirmed) = await DYChatWebSender.send(text, conversationID: convID) {
+            if let c {
+                state = await DYNativeIM.shared.deliveryState(c, clientID: "", text: text, since: since,
+                                                              baseline: baseline, attempts: 2, intervalMS: 3000)
+            } else {
+                try? await Task.sleep(for: .seconds(2))
+            }
+            return state == .delivered
+        }
+        switch outcome {
+        case .notSent: return .failed
+        case .submitted: return confirmed || state == .delivered || c == nil ? .sent : .unconfirmed
+        case .unconfirmed: return confirmed || state == .delivered ? .sent : .unconfirmed
+        }
+    }
+
     /// 强制重载 /chat 并以 250ms 步进探针等待 IM 水合就绪（快网 <1s 放行，上限 5s）
     private func reloadChatAndWaitReady(web: WKWebView, rowID: String) async {
         web.load(URLRequest(url: URL(string: "https://www.douyin.com/chat")!))
@@ -1944,6 +1967,7 @@ struct DYMessagesScreen: View {
 
     /// 后台把私信网页切到这条会话并接上原生输入框；主动唤醒/建连，失败自动重载自愈，手动重试强制从源站刷新
     private func attachComposer(_ row: DYConversationRow, forceRecover: Bool = false) async {
+        guard !row.stranger else { return }
         composer.setAccountScope(cache.accountScope)
         if forceRecover {
             composer.resetTransientLocks()
@@ -2607,18 +2631,6 @@ struct DYMessagesScreen: View {
             .frame(minWidth: 44, minHeight: 44)
             .disabled(openingChat != nil)
             .accessibilityIdentifier("douyin.messages.back")
-    }
-
-    /// 右侧竖栏里的四个分类：互动 / 粉丝 / 系统 / 陌生人，竖着排，带未读角标
-    private var categoryRail: some View {
-        VStack(spacing: 6) {
-            railCategory(.interactive, icon: "heart.fill",
-                         badge: (counts[DYNoticeGroup.comment.rawValue] ?? 0) + (counts[DYNoticeGroup.digg.rawValue] ?? 0))
-            railCategory(.fans, icon: "person.fill", badge: counts[DYNoticeGroup.fans.rawValue] ?? 0)
-            railCategory(.system, icon: "bell.fill", badge: counts[DYNoticeGroup.system.rawValue] ?? 0)
-            railCategory(.stranger, icon: "person.crop.circle.badge.questionmark", badge: strangerBadge)
-        }
-        .padding(.vertical, 4)
     }
 
     private func railCategory(_ route: DYMsgRoute, icon: String, badge: Int) -> some View {
@@ -3372,7 +3384,6 @@ struct DYNoticeListScreen: View {
 }
 
 // MARK: - 公共部件
-
 
 // MARK: - 打开会话（root 与陌生人二级页共用）
 
@@ -5858,7 +5869,6 @@ struct DYForwardMenu: View {
     }
 }
 
-
 /// 诊断：从首页点「消息」到信息页出现在屏幕上用了多久（DDMSGOPEN tap→appear）
 @MainActor enum DYMessageOpenProbe {
     private static var tapAt: CFTimeInterval = 0
@@ -5874,7 +5884,6 @@ struct DYForwardMenu: View {
     }
 }
 
-
 /// 常驻聊天网页里的视频、语音：离开会话或关掉信息页时一律停掉（网页自己放的视频不归原生播放器管）。
 @MainActor enum DYChatMedia {
     static let pauseJS = "document.querySelectorAll('video,audio').forEach(m=>{try{m.pause()}catch(e){}});true"
@@ -5886,7 +5895,6 @@ struct DYForwardMenu: View {
     }
 }
 
-
 /// 当前窗口是否处于分屏（窗口比整块屏幕窄）。只用来决定信息/我的页侧栏放哪边。
 enum DYWindowSplit {
     @MainActor static var isSplit: Bool {
@@ -5896,7 +5904,6 @@ enum DYWindowSplit {
         return window.bounds.width < scene.screen.bounds.width - 1
     }
 }
-
 
 /// 分享「更多」里的搜索框：UIKit UITextField，出现后主动 becomeFirstResponder（弹键盘），点它也一定能编辑。
 /// 每一步都记日志（DDFWDSEARCH），万一还不出键盘能看出卡在哪。
@@ -5993,5 +6000,4 @@ private struct DYHorizontalBarOnly<Content: View>: View {
         if edge == nil { content() }
     }
 }
-
 
