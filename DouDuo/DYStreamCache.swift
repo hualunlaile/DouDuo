@@ -304,6 +304,8 @@ final class DYStreamStore: @unchecked Sendable {
     private var currentID: String?
     /// 紧挨着当前条的下一条/两条：下载优先级高于普通预热，但仍让当前条。
     private var nextIDs: Set<String> = []
+    /// 各个预热池还留着播放器的条目（当前条前后 + 预热窗口）：它们挂起的请求不能当泄漏结束
+    private var kept: [ObjectIdentifier: Set<String>] = [:]
     private var playhead: [String: Double] = [:]
     private var buffered: [String: Double] = [:]
     /// 当前条播放位置最后一次推进的时间：一直不动 = 还没起播 / 卡住等数据
@@ -412,6 +414,11 @@ final class DYStreamStore: @unchecked Sendable {
     }
 
     func isCurrent(_ id: String) -> Bool { lock.lock(); defer { lock.unlock() }; return currentID == id }
+
+    func setKept(_ ids: Set<String>?, owner: ObjectIdentifier) {
+        lock.lock(); kept[owner] = ids; lock.unlock()
+    }
+    func isKept(_ id: String) -> Bool { lock.lock(); defer { lock.unlock() }; return kept.values.contains { $0.contains(id) } }
 
     func setNext(_ ids: [String]) {
         lock.lock(); nextIDs = Set(ids); lock.unlock()
@@ -857,6 +864,7 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
             var revives = 0
             var waitInflightSince: Date?
             var parks = 0
+            var idleSince: Date?
             #if DEBUG
             let reqT0 = Date(), reqStart = cursor
             if DYStreamStore.shared.isCurrent(e.id) {
@@ -984,10 +992,16 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
                     }
                     // 非当前条连续 park 太久 = 播放器已划走但资源没释放（泄漏）：主动结束请求，别在后台永远空转。
                     // 当前条和预热中的条正常都能在几秒内拿到数据，不会走到这里；只有泄漏的请求会一直挂。
-                    if !DYStreamStore.shared.isCurrent(e.id), parks >= 4 {
-                        req.finishLoading(with: URLError(.cancelled))
-                        return
-                    }
+                    // 按时间算，不能按 park 次数：当前条每 0.25 秒报一次位置就会叫醒一次，4 次不到 1 秒就到了，
+                    // 预热播放器的请求被掐掉后不会再要数据，划过去播完预热那几秒就卡死，要等 5 秒重建。
+                    if DYStreamStore.shared.isCurrent(e.id) || DYStreamStore.shared.isKept(e.id) { idleSince = nil }
+                    else if let since = idleSince {
+                        if Date().timeIntervalSince(since) > DYStreamPlan.idleRequestMax {
+                            DYLiveModel.log("DDSTREAMIDLE \(e.id.suffix(6)) 已划走，结束挂起的请求")
+                            req.finishLoading(with: URLError(.cancelled))
+                            return
+                        }
+                    } else { idleSince = Date() }
                     continue
                 }
                 defer { e.lock.lock(); e.inflight.removeAll { $0 == fetch }; e.lock.unlock() }

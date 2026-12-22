@@ -9,8 +9,8 @@ def check(ok, msg):
     print(("PASS " if ok else "FAIL ") + msg)
     if not ok: fails.append(msg)
 
-rb = p[p.index("    private func rebuild() {"):p.index("\n    }\n", p.index("    private func rebuild() {"))]   # 整个函数
-check("let localResume = rebuildResumePosition" in rb and "restorePosition(localResume, using: p)" in rb, "重建时接着原位置（在线也算）")
+rb = p[p.index("    private func rebuild(exact: Bool = false) {"):p.index("\n    }\n", p.index("    private func rebuild(exact: Bool = false) {"))]   # 整个函数
+check("let localResume = rebuildResumePosition" in rb and "restorePosition(localResume, using: p, exact: exact)" in rb, "重建时接着原位置（在线也算）")
 check("var restoreWithVLC = resumeAt.flatMap { $0 > 0.3 ? $0 : nil } ?? rebuildResumePosition" in p, "换 VLC 兜底也接着原位置（首帧降级按降级时位置）")
 check("offlineContext?.inLibrary == true ? pendingOfflineSeek" not in rb, "不再只给离线库带进度")
 check("func checkAfterForeground(_ p: AVPlayer)" in p and p.count("checkAfterForeground(p)") >= 2, "回前台检查能不能播")
@@ -20,7 +20,7 @@ check("applicationState == .active else { return }" in f, "后台出错留给回
 check('"DDLIFE background' in probe and '"DDLIFE foreground' in probe, "前后台切换写日志")
 
 # 把位置规则编出来真跑
-a = p.index("    private var rebuildResumePosition: Double? {"); b = p.index("    private func rebuild() {")
+a = p.index("    private var rebuildResumePosition: Double? {"); b = p.index("    private func rebuild(exact: Bool = false) {")
 body = p[a:b].replace("private var", "var")
 harness = """
 struct Ctx { var offlineInLibrary = false; var pendingOfflineSeek: Double? = nil; var firstFrame = true

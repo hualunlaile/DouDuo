@@ -833,18 +833,19 @@ struct DYConceptShareBubble: View {
             let a = anchor.offsetBy(dx: -g.minX, dy: -g.minY)
             let tail = DYConceptMetrics.bubbleTail
             let tailBottom = DYConceptMetrics.bubbleTailBottom
-            ZStack(alignment: .bottomTrailing) {
+            let onLeft = a.midX < geo.size.width / 2
+            ZStack(alignment: onLeft ? .bottomLeading : .bottomTrailing) {
                 Color.black.opacity(0.18)
                     .contentShape(Rectangle())
                     .onTapGesture { DYLiveModel.log("DDFORWARD live bubble close src=outside"); onClose() }
                     .accessibilityHidden(true)
                 panel
-                    .padding(.trailing, tail)
+                    .padding(onLeft ? .leading : .trailing, tail)
                     .glassEffect(.regular.tint(Color.black.opacity(0.6)),
-                                 in: DYSpeechBubble(radius: 26, tail: tail, tailBottom: tailBottom))
+                                 in: DYSpeechBubble(radius: 26, tail: tail, tailBottom: tailBottom, tailOnLeading: onLeft))
                     .environment(\.colorScheme, .dark)
-                    .scaleEffect(DYConceptMetrics.forwardBubbleScale, anchor: UnitPoint(x: 1, y: 1))
-                    .padding(.trailing, max(0, geo.size.width - a.minX + 2))
+                    .scaleEffect(DYConceptMetrics.forwardBubbleScale, anchor: UnitPoint(x: onLeft ? 0 : 1, y: 1))
+                    .padding(onLeft ? .leading : .trailing, max(0, (onLeft ? a.maxX : geo.size.width - a.minX) + 2))
                     .padding(.bottom, max(8, geo.size.height - (a.midY + tailBottom)))
             }
             .frame(width: geo.size.width, height: geo.size.height)

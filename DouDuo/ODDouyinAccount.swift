@@ -61,11 +61,6 @@ struct ODAboutContent: Codable, Equatable {
 
     /// 内置的一份（没网又没缓存时用），和官网初始版一致。
     static let builtin = ODAboutContent(schema: 1, sections: [
-        Section(id: "follow", title: "关注我们", footer: "使用教程、新功能都先在抖音发，长按可复制抖音号", only: nil, hide: nil, items: [
-            Item(id: "douyin", kind: "douyin", title: "抖音 · 無為", subtitle: "抖音号 102071606",
-                 douyin_id: "102071606", uid: "59242987601",
-                 sec_uid: "MS4wLjABAAAAngpQC5c8sepqe-05JX9zV8agpTy34e9rOeLOLUGIWZQ", button: "去关注"),
-        ]),
         Section(id: "family", title: "我们的其他 App", footer: nil, only: nil, hide: nil, items: [
             Item(id: "yinduo", kind: "app", title: "音多 YinDuo", subtitle: "音乐本无门户，多平台聚合（iPhone）", icon: "yinduo.png", url: "https://github.com/81199000/YinDuo"),
             Item(id: "douduo", kind: "app", title: "抖多 DouDuo", subtitle: "第三方抖音客户端", icon: "douduo.png", url: "https://github.com/81199000/DouDuo"),

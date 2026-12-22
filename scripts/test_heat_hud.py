@@ -40,4 +40,11 @@ check("maximum: 60" in cap, "省电帧率上限 60")
 check("DDFrameRateCap.key) private var cap60 = false" in settings, "省电帧率默认关")
 for f in ("DDFirstFrameWatch.swift", "DYSwipeProbe.swift", "ShortVideoPlayer.swift"):
     check("DDFrameRateCap.probe" in (R / f).read_text(), f"{f} 探针不拉高刷新率")
+watch = (R / "DDFirstFrameWatch.swift").read_text()
+player = (R / "ShortVideoPlayer.swift").read_text()
+rescue = watch[watch.index("private func rescueFrozen"):watch.index("fileprivate func tick()")]
+check("rescueFrozen(c, item: item, ms: ms)" in watch, "画面层停在旧帧时会救画面")
+check("timeControlStatus == .playing" in rescue and "minBuffered" in rescue and "unfreezeStep < 2" in rescue,
+      "只在真在播、数据够时救，且最多两步")
+check("again && !ffRebuilt" in player and "ffRebuilt = true; rebuild(exact: true)" in player, "画面卡住一条只重建一次")
 sys.exit(1 if fails else 0)

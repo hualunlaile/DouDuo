@@ -103,6 +103,16 @@ class TwoFingerSwipeTests(unittest.TestCase):
         self.assertRegex(feed, r"twoFingerEnabled: Bool \{[^}]*live\.entered", "默认模式：进了直播间不接双指")
         self.assertRegex(feed, r"twoFingerEnabled: Bool \{[^}]*liveRoomOpen", "经典模式：进了直播间不接双指")
 
+    def test_wired_into_list_player(self):
+        """点进去的视频（作者主页 / 搜索 / 分享）也能双指进沉浸，且首页不跟着响应。"""
+        feed = FEED.read_text(encoding="utf-8")
+        extras = (ROOT / "DouDuo/DouyinExtras.swift").read_text(encoding="utf-8")
+        player = extras[extras.index("struct DYListPlayer: View"):]
+        self.assertIn(".dyTwoFingerSwipe(enabled: twoFingerEnabled) { handleTwoFinger($0) }", player)
+        self.assertIn("DYImmersiveState.shared.listPages.last == pageID", player, "只有最上面那层响应")
+        self.assertEqual(feed.count("DYImmersiveState.shared.listPages.isEmpty"), 2, "播放页开着时两个首页都不响应")
+        self.assertIn("onBack == nil ? immersive.on : immersive.listOn", feed, "首页和点进去的视频各记各的沉浸")
+
     def test_host_only_two_fingers(self):
         host = HOST.read_text(encoding="utf-8")
         self.assertIn("minimumNumberOfTouches = 2", host)

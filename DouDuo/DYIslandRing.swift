@@ -10,6 +10,8 @@ enum DYDuoStatusPrefs {
     /// 概念模式右缘胶囊对齐系统时间 / 电池那一列：外屏、内屏各一个开关
     static let alignOuterKey = "douyin_duo_align_outer_v1"
     static let alignInnerKey = "douyin_duo_align_inner_v1"
+    /// 直板机：沉浸模式播放时藏时间 / 电池（默认关，Duo 不用这个开关）
+    static let barImmersiveHideKey = "douyin_bar_immersive_hide_status_v1"
     static var outerShow: Bool { UserDefaults.standard.object(forKey: outerShowKey) as? Bool ?? false }
 }
 

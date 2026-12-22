@@ -19,6 +19,8 @@ final class DDFirstFrameWatch {
     static let minBuffered: Double = 0.5
     /// 一直没结果就别轮询了
     static let giveUpAfter: TimeInterval = 20
+    /// 滑回看过的视频：画面层留着旧帧，时间走了这么多秒还没新像素 = 画面卡住只有声音
+    static let frozenAfter: Double = 1.5
 
     struct Context {
         let player: AVPlayer
@@ -28,6 +30,8 @@ final class DDFirstFrameWatch {
         let layerShown: () -> Bool
         let log: (String) -> Void
         let fallback: (Int) -> Void
+        /// 画面层停在旧帧、时间却在走：先原地 seek 冲一次解码器，还不出帧再重建播放器
+        let unfreeze: (_ rebuild: Bool, _ ms: Int) -> Void
     }
 
     private let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
@@ -38,6 +42,9 @@ final class DDFirstFrameWatch {
     private var playingSince: Date?
     private var startPosition: Double = 0
     private var reportedLayerOnly = false
+    /// 救画面做到第几步：0 没做，1 已原地 seek，2 已要求重建
+    private var unfreezeStep = 0
+    private var unfreezeFrom: Double = 0
 
     /// 还停着的时候挂上（同一个 item 重复调用无副作用）
     func attach(_ item: AVPlayerItem?) {
@@ -63,6 +70,8 @@ final class DDFirstFrameWatch {
         playingSince = nil
         startPosition = c.player.currentTime().seconds
         reportedLayerOnly = false
+        unfreezeStep = 0
+        unfreezeFrom = startPosition
         let l = CADisplayLink(target: DDFirstFrameTick(self), selector: #selector(DDFirstFrameTick.tick))
         l.preferredFrameRateRange = DDFrameRateCap.probe
         l.add(to: .main, forMode: .common)
@@ -75,10 +84,29 @@ final class DDFirstFrameWatch {
     }
 
     private func hasFrame(_ item: AVPlayerItem) -> Bool {
+        #if DEBUG
+        // 自动测试用：假装一直拿不到新像素，走一遍救画面流程
+        if ProcessInfo.processInfo.environment["DOUDUO_FROZEN_TEST"] == "1" { return false }
+        #endif
         let t = output.itemTime(forHostTime: CACurrentMediaTime())
         if output.hasNewPixelBuffer(forItemTime: t), output.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) != nil { return true }
         let now = item.currentTime()
         return output.hasNewPixelBuffer(forItemTime: now) && output.copyPixelBuffer(forItemTime: now, itemTimeForDisplay: nil) != nil
+    }
+
+    /// 只在前台、数据够、播放器真在走时间时动手；没走时间是缓冲 / 暂停，不归这里管
+    private func rescueFrozen(_ c: Context, item: AVPlayerItem, ms: Int) {
+        guard unfreezeStep < 2, UIApplication.shared.applicationState == .active,
+              item.status == .readyToPlay, c.player.timeControlStatus == .playing,
+              DYPlaybackTelemetry.bufferedAhead(c.player) >= Self.minBuffered else { return }
+        let pos = c.player.currentTime().seconds
+        guard pos.isFinite else { return }
+        // 循环回开头或 seek 落在前一个关键帧：从新位置重新算
+        if pos < unfreezeFrom { unfreezeFrom = pos; return }
+        guard pos - unfreezeFrom >= Self.frozenAfter * Double(max(1, c.player.rate)) else { return }
+        unfreezeStep += 1
+        unfreezeFrom = pos
+        c.unfreeze(unfreezeStep == 2, ms)
     }
 
     fileprivate func tick() {
@@ -101,6 +129,7 @@ final class DDFirstFrameWatch {
         // 画面层出过帧但输出没拿到（输出挂晚了等）：不怪解码器，记一笔不降级
         if c.layerShown() {
             if elapsed > 3, !reportedLayerOnly { reportedLayerOnly = true; c.log("ms=-1 fallback=none why=layer-only") }
+            rescueFrozen(c, item: item, ms: ms)
             return
         }
         guard UIApplication.shared.applicationState == .active else { return }

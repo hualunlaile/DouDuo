@@ -5,6 +5,8 @@ import Foundation
 /// - 「现在最多允许下载到哪个字节」：当前播放的条 = 播放位置 + 前瞻秒数；预加载的条 = 只要开头几秒
 /// - MP4 顶层盒子解析：找出 mdat（画面数据）从哪开始，用来把「秒」换算成「字节」
 enum DYStreamPlan {
+    /// 不是当前条、预热池也不留了的挂起请求，过这么多秒才结束
+    static let idleRequestMax: TimeInterval = 30
     /// 在后台待了这么久才作废旧连接（短暂下拉控制中心不动）
     static let reviveAfterBackground: TimeInterval = 2
 

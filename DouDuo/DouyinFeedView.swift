@@ -1652,6 +1652,7 @@ final class DYPreloader {
         for (id, p) in players where !ids.contains(id) { release(id, p) }
         let near = Set(items[max(0, index - 1)...min(items.count - 1, index + 1)].map(\.id))
         handedOut = handedOut.filter { near.contains($0) || ids.contains($0) }
+        DYStreamStore.shared.setKept(near.union(ids), owner: ObjectIdentifier(self))
         let pending = window.filter { players[$0.id] == nil && !handedOut.contains($0.id) }
         guard !pending.isEmpty else { return }
         prepGeneration &+= 1
@@ -1794,11 +1795,16 @@ final class DYPreloader {
 
     func clear() {
         prepGeneration &+= 1   // 作废还没跑完的分帧预热
+        DYStreamStore.shared.setKept(nil, owner: ObjectIdentifier(self))
         for (id, p) in players { release(id, p) }
         DDAudioPreloadPool.shared.clear()
         handedOut.removeAll()
         window = [:]
         last = nil
+    }
+
+    deinit {
+        DYStreamStore.shared.setKept(nil, owner: ObjectIdentifier(self))
     }
 
     /// 预热失败只重试一次：本地文件坏了就改用在线地址，在线失败就再建一次
@@ -2195,6 +2201,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
 
     @AppStorage(DYCameraCutout.key) private var islandRing = true
     @AppStorage(DYDuoStatusPrefs.outerShowKey) private var outerStatusShown = false
+    @AppStorage(DYDuoStatusPrefs.barImmersiveHideKey) private var barImmersiveHide = false
     @AppStorage(DYDuoStatusPrefs.alignOuterKey) private var alignOuter = false
     @AppStorage(DYDuoStatusPrefs.alignInnerKey) private var alignInner = true
     /// 概念模式 Duo 外屏：消息 / 我的（独立全屏页，根视图管不到）也藏时间 / 信号，交给顶层遮罩窗口
@@ -2204,6 +2211,8 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     /// 时间 / 信号：沉浸模式藏；概念模式只在 Duo 外屏播放时藏（外屏小，前摄两侧挤），直板机、Duo 内屏照常显示
     /// 直板机沉浸也照常显示时间 / 电池（灵动岛进度圈在中间，两侧时间电池不挡）；Duo 沉浸照旧藏
     private var statusBarHidden: Bool {
+        // 直板机：只认沉浸模式，且设置里打开了「沉浸时隐藏时间 / 电池」
+        if !DYDuoMetrics.isDuoHardware { return immersiveOn && DYImmersiveState.shared.on && barImmersiveHide }
         guard immersiveOn, DYDuoMetrics.isDuoHardware else { return false }
         // 设置「外屏显示时间 / 电池」打开时，外屏一律不藏
         if hingeClosed && outerStatusShown { return false }
@@ -2526,7 +2535,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     /// 搜索 / 设置 / 消息 / 我的 / 登录 / 网页 / 进了直播间 盖在首页上时不接双指
     private var twoFingerEnabled: Bool {
         !showSearch && !showSettings && !showMine && !showMessages && !showAppLogin && web == nil
-            && !hashtagFilterPresented && !(tab == .live && live.entered)
+            && !hashtagFilterPresented && !(tab == .live && live.entered) && DYImmersiveState.shared.listPages.isEmpty
     }
 
     private func handleTwoFinger(_ dir: DYTwoFingerSwipe.Direction) {
@@ -3733,10 +3742,14 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
             && !DYPlaybackVisibility.shared.paused && DYDuoMetrics.isDuoHardware && hingeClosed
         // 设置「外屏显示时间 / 电池」打开时，外屏一律不藏
         if DYDuoMetrics.isDuoHardware && hingeClosed && outerStatusShown { return false }
-        // 直板机沉浸也照常显示时间 / 电池；Duo 沉浸照旧藏
+        // 直板机沉浸默认照常显示时间 / 电池，设置里打开才藏；Duo 沉浸照旧藏
+        if !DYDuoMetrics.isDuoHardware {
+            return barImmersiveHide && (menuImmersive || (cleanScreen && !DYPlaybackVisibility.shared.paused))
+        }
         return (DYDuoMetrics.isDuoHardware && (cleanScreen || menuImmersive)) || conceptPlaying
     }
     @AppStorage(DYDuoStatusPrefs.outerShowKey) private var outerStatusShown = false
+    @AppStorage(DYDuoStatusPrefs.barImmersiveHideKey) private var barImmersiveHide = false
     /// 概念模式 Duo 外屏：消息 / 我的也藏时间 / 信号
     private var coverStatusHidden: Bool {
         conceptMode && DYDuoMetrics.isDuoHardware && hingeClosed && !outerStatusShown && (showMessages || showMine)
@@ -4103,7 +4116,7 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
     /// 只在「首页」标签；搜索 / 设置 / 消息 / 登录 / 网页 / 直播间 / 作者作品全屏 盖着时不接
     private var twoFingerEnabled: Bool {
         mainTab == .home && !showSearch && !showSettings && !showMessages && !showAppLogin && web == nil
-            && !hashtagFilterPresented && !liveRoomOpen && !authorWorkOpen
+            && !hashtagFilterPresented && !liveRoomOpen && !authorWorkOpen && DYImmersiveState.shared.listPages.isEmpty
     }
 
     private func handleTwoFinger(_ dir: DYTwoFingerSwipe.Direction) {
@@ -4596,11 +4609,22 @@ struct DYUpstreamVideoPage: View {
     @AppStorage(DYConceptMetrics.capsuleLeftKey) private var capsuleLeftSetting = false
     /// 设置「胶囊靠左」：互动按钮列 / 导航胶囊换到左缘，文案跟着让位
     private var capsuleOnLeft: Bool { capsuleLeftSetting }
+    @Environment(\.dyHingeClosed) private var hingeClosed
+    @AppStorage(DYDuoStatusPrefs.alignOuterKey) private var alignOuter = false
+    @AppStorage(DYDuoStatusPrefs.alignInnerKey) private var alignInner = true
+    /// 单独视频页的按钮列对齐右侧时间 / 电池列：条件与首页 alignsConceptToStatusColumn 相同
+    private var alignsToStatusColumn: Bool {
+        !capsuleOnLeft && DYDuoMetrics.isDuoHardware && (hingeClosed ? alignOuter : alignInner)
+    }
     @ObservedObject private var peek = DDPeekInfo.shared
     /// 长按加速时右侧按钮/作者区淡出；这些控件按住也能触发加速（见 DYHoldBoost）。
     @StateObject private var boost = DYBoostControl()
     private var immersive: DYImmersiveState { DYImmersiveState.shared }
-    private var immersed: Bool { immersive.on && onBack == nil }
+    /// 首页和点进去的视频各记各的沉浸，互不带入
+    private var immersed: Bool { onBack == nil ? immersive.on : immersive.listOn }
+    private func setImmersed(_ on: Bool) {
+        withAnimation(.easeOut(duration: 0.2)) { if onBack == nil { immersive.on = on } else { immersive.listOn = on } }
+    }
     /// 沉浸只在播放时藏界面：暂停后侧栏 / 信息都回来，「更多」位仍是退出沉浸。
     /// 播放器自身的干净画面（duoCleanScreen）仍按 immersed，切暂停不重绑画中画音频。
     private var chromeHidden: Bool { immersed && !DYPlaybackVisibility.shared.paused }
@@ -4929,7 +4953,11 @@ struct DYUpstreamVideoPage: View {
             let h = screen.size.height
             let layout = DYConceptRailLayout.forScreen(height: h, avatar: false)
             VStack(spacing: theme.media.actionGroupSpacing) {
-                if let onBack { backButton(fg, onBack).themeShadow(.mediaLabel) }
+                if immersed { DYImmersiveExitButton(tint: fg) { setImmersed(false) }.themeShadow(.mediaLabel) }
+                if let onBack {
+                    backButton(fg, onBack).themeShadow(.mediaLabel)
+                        .opacity(chromeHidden ? 0 : 1).allowsHitTesting(!chromeHidden)
+                }
                 if !chromeMode.bottomActions { conceptColumn(fg) }
             }
             .environment(\.dyConceptRailLayout, layout)
@@ -4940,6 +4968,8 @@ struct DYUpstreamVideoPage: View {
                    alignment: capsuleOnLeft ? .bottomLeading : .bottomTrailing)
             .animation(.easeOut(duration: 0.2), value: layout)
         }
+        // 跟首页 conceptTopRail 一样让开右侧时间 / 电池那一列；要加在忽略安全区之前，加在外面会挪过头
+        .modifier(DYStatusColumnAlign(enabled: alignsToStatusColumn, tag: "standalone"))
         .ignoresSafeArea()
         .opacity(boost.boosting ? 0 : 1)
         .animation(.easeOut(duration: 0.15), value: boost.boosting)
@@ -4947,13 +4977,13 @@ struct DYUpstreamVideoPage: View {
 
     private func actions(_ fg: Color) -> some View {
         VStack(spacing: theme.media.actionGroupSpacing) {
-            if let onBack { backButton(fg, onBack) }
+            if let onBack { backButton(fg, onBack).opacity(chromeHidden ? 0 : 1).allowsHitTesting(!chromeHidden) }
             DYRailCapsule(slots: railSlots(fg), blocksTap: { boost.blocksTap }, boost: boost)
                 .opacity(chromeHidden ? 0 : 1)
                 .allowsHitTesting(!chromeHidden)
                 .accessibilityHidden(chromeHidden)
             if immersed {
-                DYImmersiveExitButton(tint: fg) { withAnimation(.easeOut(duration: 0.2)) { immersive.on = false } }
+                DYImmersiveExitButton(tint: fg) { setImmersed(false) }
             } else {
                 moreMenu(fg)
             }
@@ -5106,11 +5136,9 @@ struct DYUpstreamVideoPage: View {
         if bridge != nil {
             out.append(DYConceptMoreItem(id: "douyin.watchlater.add", title: "稍后再看", icon: "clock") { addWatchLater() })
         }
-        if onBack == nil {
-            out.append(DYConceptMoreItem(id: "douyin.immersive", title: "沉浸", icon: "arrow.up.left.and.arrow.down.right") {
-                withAnimation(.easeOut(duration: 0.2)) { immersive.on = true }
-            })
-        }
+        out.append(DYConceptMoreItem(id: "douyin.immersive", title: "沉浸", icon: "arrow.up.left.and.arrow.down.right") {
+            setImmersed(true)
+        })
         if item.images.isEmpty, bridge != nil {
             out.append(DYConceptMoreItem(id: "douyin.danmaku.open", title: "发弹幕", icon: "text.bubble") {
                 dm.showInput = true

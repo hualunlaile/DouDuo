@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """原生发私信必须关：imapi 发送会被风控 KICK 并作废登录。
 转发：好友列表原生，发送交给后台网页分享框；发文字走网页输入框。"""
+import re
 from pathlib import Path
 root = Path(__file__).resolve().parent.parent / "DouDuo"
 sw = (root / "DYNativeSwitchScreen.swift").read_text()
@@ -40,7 +41,12 @@ checks += [
     ("网页连不上改开后台网页代发", "composer.detachedSend = Self.detachedChatSend" in msg and "DYChatWebSender.send(text, conversationID: convID)" in msg),
     ("排队发送不直发 imapi", "sendTextReceipt" not in cm.split("private func sendQueued()")[1].split("func perform(")[0]),
     ("代发回查严禁12次imapi轮询风暴", "attempts: 12" not in msg and "attempts: 12" not in sender and "attempts: 2, intervalMS: 3000" in msg),
-    ("版本号单调防降级", "MARKETING_VERSION: 3.1.5" in (root.parent / "project.yml").read_text() and 'CURRENT_PROJECT_VERSION: "165"' in (root.parent / "project.yml").read_text()),
+]
+proj = (root.parent / "project.yml").read_text()
+m_ver = re.search(r'MARKETING_VERSION:\s*(\d+)\.(\d+)\.(\d+)', proj)
+m_bld = re.search(r'CURRENT_PROJECT_VERSION:\s*"?(\d+)"?', proj)
+checks += [
+    ("版本号单调防降级", bool(m_ver and m_bld) and tuple(int(x) for x in m_ver.groups()) >= (3, 1, 6) and int(m_bld.group(1)) >= 166),
 ]
 bad = [n for n, ok in checks if not ok]
 assert not bad, "失败: " + ", ".join(bad)

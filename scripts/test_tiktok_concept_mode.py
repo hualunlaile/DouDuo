@@ -72,7 +72,7 @@ class TikTokConceptMode(unittest.TestCase):
         group = settings.split('if DDChromeMode.isConceptRail(chromeMode) {', 1)[1].split('header: { Text("胶囊") }')[0]
         self.assertIn('settings.navTint', group)
         self.assertIn('settings.navSlots', group)
-        duo = group.split('if DYDuoMetrics.isDuoHardware {')[1]
+        duo = group.split('if DYDuoMetrics.isDuoHardware, !capsuleLeft {')[1]
         for key in ('settings.duoAlignInner', 'settings.duoAlignOuter'):
             self.assertIn(key, duo)
         self.assertLess(settings.index('douyin.danmaku.opacity'), settings.index('settings.danmakuEntry'))

@@ -1439,6 +1439,9 @@ struct DYListPlayer: View {
     @State private var failedOfflineVideos: Set<String> = []
     @State private var userScrolling = false
     @State private var scrollEndTask: Task<Void, Never>?
+    /// 自己在 DYImmersiveState.listPages 里的登记号
+    @State private var pageID = UUID()
+    @AppStorage(DYDuoStatusPrefs.barImmersiveHideKey) private var barImmersiveHide = false
 
     init(bridge: DouyinBridge, title: String, items: [DYAweme], start: Int,
          loadMore: (() async -> [DYAweme])? = nil, onAuthor: @escaping (DYAweme) -> Void,
@@ -1469,6 +1472,34 @@ struct DYListPlayer: View {
     private var current: DYAweme? { playback.items.first { $0.id == playback.currentID } }
     private var allowsOnlineActions: Bool { !offlineLibrary || !networkIsOffline }
 
+    private var twoFingerEnabled: Bool {
+        DYImmersiveState.shared.listPages.last == pageID
+            && searchSession == nil && !showSettings && web == nil && authorSheet == nil
+    }
+
+    /// 双指滑动：上开作者主页，下进出沉浸；这里没有分类，左右不响应
+    private func handleTwoFinger(_ dir: DYTwoFingerSwipe.Direction) {
+        let act = DYTwoFingerSwipe.action(dir, authorOpen: false, current: DYTab.recommend, order: [.recommend],
+                                          choice: DYTwoFingerSwipe.choice(for: dir))
+        DYLiveModel.log("DDTWO dir=\(dir) act=\(act) screen=list")
+        switch act {
+        case .openAuthor:
+            guard let item = current, requireConnection() else { return }
+            showComments = false
+            if presentsAuthor { openAuthor(item.author) } else { onAuthor(item) }
+        case .toggleImmersive:
+            withAnimation(.easeOut(duration: 0.2)) { DYImmersiveState.shared.listOn.toggle() }
+        case .toggleComments:
+            if requireConnection() { showComments.toggle() }
+        case .closeAuthor, .switchTab, .none: break
+        }
+    }
+
+    /// 直板机：设置里打开「沉浸时隐藏时间 / 电池」才藏
+    private var hidesStatusBar: Bool {
+        !DYDuoMetrics.isDuoHardware && barImmersiveHide && DYImmersiveState.shared.listOn && !DYPlaybackVisibility.shared.paused
+    }
+
     var body: some View {
         DYCommentPlayerLayout(bridge: bridge, aweme: current, showComments: $showComments, focus: commentFocus,
                               onBack: { dismiss() }, backIdentifier: offlineLibrary ? "offline.library.close" : "douyin.list.back",
@@ -1487,6 +1518,17 @@ struct DYListPlayer: View {
         }
         // 左缘右滑返回上一层（博主主页 / 我的 / 搜索结果 / 消息里点开的视频）
         .dyEdgeBack(enabled: searchSession == nil) { dismiss() }
+        .dyTwoFingerSwipe(enabled: twoFingerEnabled) { handleTwoFinger($0) }
+        .statusBarHidden(hidesStatusBar)
+        .onAppear {
+            DYImmersiveState.shared.listOn = false
+            DYImmersiveState.shared.listPages.removeAll { $0 == pageID }
+            DYImmersiveState.shared.listPages.append(pageID)
+        }
+        .onDisappear {
+            DYImmersiveState.shared.listOn = false
+            DYImmersiveState.shared.listPages.removeAll { $0 == pageID }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(offlineLibrary ? "offline.library.content" : "douyin.list.player")
         .accessibilityValue(playback.currentID ?? "")
@@ -2591,7 +2633,8 @@ struct DYMineScreen: View {
         // 同一账号再进来：列表沿用缓存（不清空、不重拉），只有换了账号才重建
         if let u = user, previous?.secUid != u.secUid {
             cancelLikeResync()
-            DYLikeSyncCenter.shared.reset(reason: "secUidChanged")
+            // 首次读到资料（previous 为空）不算换号：此前在推荐流点的赞还等着同步，不能清
+            if previous != nil { DYLikeSyncCenter.shared.reset(reason: "secUidChanged") }
             models = [:]; Self.cachedModels = [:]; ensure(kind)
         } else if user != nil, models.isEmpty {
             models = [:]; Self.cachedModels = [:]; ensure(kind)

@@ -17,6 +17,7 @@ struct DYSettingsScreen: View {
     @AppStorage(DYConceptMetrics.capsuleLeftKey) private var capsuleLeft = false
     @AppStorage(DYCameraCutout.key) private var islandRing = true
     @AppStorage(DYDuoStatusPrefs.outerShowKey) private var outerStatusShown = false
+    @AppStorage(DYDuoStatusPrefs.barImmersiveHideKey) private var barImmersiveHide = false
     @AppStorage(DDFrameRateCap.key) private var cap60 = false
     @AppStorage(DYDuoStatusPrefs.alignOuterKey) private var alignOuter = false
     @AppStorage(DYDuoStatusPrefs.alignInnerKey) private var alignInner = true
@@ -73,7 +74,11 @@ struct DYSettingsScreen: View {
                         Toggle("胶囊靠左", isOn: $capsuleLeft).labelsHidden().tint(Color(uiColor: .systemGreen))
                             .accessibilityIdentifier("settings.capsuleLeft")
                     }
-                } header: { Text("界面") }
+                } header: { Text("界面") } footer: {
+                    if !DDChromeMode.isConceptRail(chromeMode) {
+                        Text("界面模式选「概念」或「TikTok 概念版」后，这里会出现胶囊大小、颜色和图标设置。")
+                    }
+                }
 
                 if DDChromeMode.isConceptRail(chromeMode) {
                     Section {
@@ -125,6 +130,12 @@ struct DYSettingsScreen: View {
                                      subtitle: outerStatusShown ? "合上用外屏时，播放中也一直显示" : "合上用外屏播放时藏起来，画面更干净") {
                             Toggle("外屏显示时间 / 电池", isOn: $outerStatusShown).labelsHidden().tint(Color(uiColor: .systemGreen))
                                 .accessibilityIdentifier("settings.duoOuterStatus")
+                        }
+                    } else {
+                        DDSettingRow(icon: "clock", tint: DDSettingTint.gray, title: "沉浸时隐藏时间 / 电池",
+                                     subtitle: barImmersiveHide ? "沉浸模式播放时藏起来，暂停后恢复" : "沉浸模式播放时照常显示") {
+                            Toggle("沉浸时隐藏时间 / 电池", isOn: $barImmersiveHide).labelsHidden().tint(Color(uiColor: .systemGreen))
+                                .accessibilityIdentifier("settings.barImmersiveHideStatus")
                         }
                     }
                 } header: { Text("进度与状态栏") }

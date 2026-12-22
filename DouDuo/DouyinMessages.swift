@@ -4165,7 +4165,9 @@ struct DYForwardScreen: View {
             let g = geo.frame(in: .global)
             let a = anchor.offsetBy(dx: -g.minX, dy: -g.minY)
             let tail = DYConceptMetrics.bubbleTail
-            let width = min(440, max(260, a.minX - 6))
+            // 分享键在左半屏（胶囊靠左）：对话框长在它右边，尖角朝左
+            let onLeft = a.midX < geo.size.width / 2
+            let width = min(440, max(260, (onLeft ? geo.size.width - a.maxX : a.minX) - 6))
             let h = bubbleHeight
             // 整个对话框按 0.9 显示（排版照原尺寸，以尖角为中心等比缩，里面的网页朋友行也跟着缩，点按坐标不乱）
             let k = DYConceptMetrics.forwardBubbleScale
@@ -4200,17 +4202,17 @@ struct DYForwardScreen: View {
                                      contactOverride: webPicker ? pickerRow(avatar: 60) : nil,
                                      bare: true)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.trailing, tail)
+                    .padding(onLeft ? .leading : .trailing, tail)
                     .frame(width: width)
                     .background {
                         GeometryReader { p in Color.clear.preference(key: DYForwardBubbleHeightKey.self, value: p.size.height) }
                     }
                     .glassEffect(.regular.tint(Color.black.opacity(0.6)),
-                                 in: DYSpeechBubble(radius: 26, tail: tail, tailBottom: tailBottom))
+                                 in: DYSpeechBubble(radius: 26, tail: tail, tailBottom: tailBottom, tailOnLeading: onLeft))
                     // 弹出：从分享键那里过冲回弹；收回：快速缩回分享键
-                    .scaleEffect((bubbleShown ? 1 : 0.1) * k, anchor: UnitPoint(x: 1, y: h > 0 ? min(1, max(0, 1 - tailBottom / h)) : 1))
+                    .scaleEffect((bubbleShown ? 1 : 0.1) * k, anchor: UnitPoint(x: onLeft ? 0 : 1, y: h > 0 ? min(1, max(0, 1 - tailBottom / h)) : 1))
                     .opacity(bubbleShown ? 1 : 0)
-                    .position(x: a.minX - 4 - width / 2, y: bottom - h / 2)
+                    .position(x: onLeft ? a.maxX + 4 + width / 2 : a.minX - 4 - width / 2, y: bottom - h / 2)
                     .accessibilityIdentifier("douyin.forward.bubble")
             }
             .onPreferenceChange(DYForwardBubbleHeightKey.self) { bubbleHeight = $0 }

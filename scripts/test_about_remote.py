@@ -22,11 +22,10 @@ func decode(_ s: String) -> ODAboutContent? { try? JSONDecoder().decode(ODAboutC
 let B = ODAboutContent.builtin
 // 内置那份：抖多里不列抖多、果多里不列果多，果多 TV 两边都列
 let dd = B.sections(for: "douduo"), gd = B.sections(for: "guoduo")
-check(dd.map(\.id) == ["follow", "family"], "内置两组")
-check(!dd[1].items.contains { $0.id == "douduo" } && dd[1].items.contains { $0.id == "guoduo" }, "抖多不列自己")
-check(!gd[1].items.contains { $0.id == "guoduo" } && gd[1].items.contains { $0.id == "douduo" }, "果多不列自己")
-check(gd[1].items.contains { $0.id == "guoduo-tv" }, "果多里列果多 TV")
-check(dd[0].items.first?.kind == "douyin", "抖音卡")
+check(dd.map(\.id) == ["family"] && gd.map(\.id) == ["family"], "内置只有其他 App，不带抖音号")
+check(!dd[0].items.contains { $0.id == "douduo" } && dd[0].items.contains { $0.id == "guoduo" }, "抖多不列自己")
+check(!gd[0].items.contains { $0.id == "guoduo" } && gd[0].items.contains { $0.id == "douduo" }, "果多不列自己")
+check(gd[0].items.contains { $0.id == "guoduo-tv" }, "果多里列果多 TV")
 // 去掉抖音：删掉 follow 组 → 只剩 family
 let noDY = decode(#"{"schema":1,"sections":[{"id":"family","title":"我们的其他 App","items":[{"id":"x","kind":"app","title":"新 App","icon":"https://oneduo.app/about/x.png","url":"https://oneduo.app/x"}]}]}"#)!
 check(noDY.sections(for: "douduo").map(\.id) == ["family"], "后台删掉抖音组就不显示")

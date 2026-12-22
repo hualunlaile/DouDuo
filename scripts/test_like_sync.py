@@ -308,6 +308,11 @@ assert ".environment(\\.dyMineVisible, showingMine)" in messages, "Embedded Mess
 assert "reconcileLikesIfVisible()" in extras, "DYMineScreen must reconcile likes on visibility & sync updates"
 assert "case .unlike = b" in extras and "DYLikeSyncCenter.shared.record(id: id, item: nil, liked: false)" in extras, "Mine batch unlike must notify DYLikeSyncCenter"
 assert "DYLikeSyncCenter.shared.reset(reason: \"accountChanged\")" in extras and "DYLikeSyncCenter.shared.reset(reason: \"secUidChanged\")" in extras
+# 首次读到资料（previous 为空）不是换号，不能清掉推荐流里刚点、还没同步的赞
+assert "if previous != nil { DYLikeSyncCenter.shared.reset(reason: \"secUidChanged\") }" in extras, "First profile load must keep pending likes"
+# 概念模式单独视频页的按钮列要跟首页一样让开时间 / 电池列，且要加在忽略安全区之前
+standalone = section(feed, "private func conceptStandaloneRail", "private func actions(")
+assert 0 < standalone.find("DYStatusColumnAlign(enabled: alignsToStatusColumn") < standalone.find(".ignoresSafeArea()"), "Standalone concept rail must align to the status column"
 assert "var diggItemType: Int" in feed and "$0.diggItemType" in library
 assert "feed.syncLikedOverrides()" in feed_host and "feed.liked.removeAll()" in feed_host
 print("PASS wiring guards")
