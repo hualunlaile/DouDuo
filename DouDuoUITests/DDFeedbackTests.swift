@@ -28,6 +28,9 @@ final class DDFeedbackTests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
         settings.tap()
 
+        let group = app.buttons["settings.group.help"].firstMatch
+        for _ in 0..<6 where !(group.exists && group.isHittable) { app.swipeUp() }
+        XCTAssertTrue(group.waitForExistence(timeout: 5)); group.tap()
         let entry = app.descendants(matching: .any)["settings.feedback"].firstMatch
         for _ in 0..<6 where !entry.isHittable { app.swipeUp() }
         shot(app, "1-设置入口")

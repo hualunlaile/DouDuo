@@ -45,6 +45,7 @@ enum DYNativePublishOutcome { case sent(DYComment), notSent(String), rejected(In
 enum DYNativeTicket { static var hasTicket = false }
 @MainActor final class DYCookieJar { static let shared = DYCookieJar(); func pullFromWebKit(tag: String) async {} }
 enum DYCommentPanel { static let waitSignText = "等待签名完成才可以发送评论" }
+@MainActor final class DYSessionWatch { static let shared = DYSessionWatch(); func noteWrite(_ name: String) {} }
 @MainActor enum DYLiveModel { static var lines = [String](); static func log(_ s: String) { lines.append(s) } }
 @MainActor final class DYAccountStore { static let shared = DYAccountStore(); var clears = 0, remembers = 0; func signOut() async { clears += 1 }; func remember(_ u: DYUser) async { remembers += 1 } }
 @MainActor final class DouyinBridge {

@@ -88,6 +88,8 @@ enum DYConceptNavSlots {
         Option(id: DYOrientationLock.moreIdentifier, title: "锁横屏", icon: "lock.rotation"),
         Option(id: "douyin.concept.speed", title: "倍速", icon: "speedometer"),
         Option(id: "douyin.dislike", title: "不感兴趣", icon: "hand.thumbsdown"),
+        Option(id: "douyin.tvnow", title: "电视", icon: "tv"),
+        Option(id: "douyin.plaza", title: "壁纸广场", icon: "photo.stack"),
         Option(id: "douyin.settings", title: "设置", icon: "gearshape"),
     ]
 
@@ -817,6 +819,54 @@ struct DYConceptRailLayout: Equatable {
     }
 }
 
+/// 在按钮列自己的位置读尺寸。按钮列由视频页拼好、交给外壳摆放，视频页自己读到的只是默认值
+struct DYConceptRailLayoutReader<Content: View>: View {
+    @Environment(\.dyConceptRailLayout) private var layout
+    @ViewBuilder let content: (DYConceptRailLayout) -> Content
+    var body: some View { content(layout) }
+}
+
+/// 概念模式右缘按钮列的尺寸和位置：顶边不进系统状态列，底边不低于 floor。
+/// 默认列中心对齐屏幕中心；顶到状态列就整列下移，移到 floor 还放不下才缩图标和行距。
+struct DYConceptRailPlacement: Equatable {
+    var layout: DYConceptRailLayout
+    /// 按钮列底边离屏幕底缘
+    var bottom: CGFloat
+
+    /// - extra: 按钮列上方独立按钮（返回 / 退出沉浸）连同间距占的高度
+    /// - floor: 底边最低位置：有导航胶囊时是胶囊正上方，没有时避开屏幕圆角
+    /// - showsColumn: TikTok 概念版右侧没有互动按钮列，只剩上方的独立按钮
+    static func make(height h: CGFloat, statusBottom: CGFloat, extra: CGFloat, floor: CGFloat,
+                     showsColumn: Bool = true) -> DYConceptRailPlacement {
+        guard h > 0 else { return .init(layout: .at(0, avatar: false), bottom: floor) }
+        let top = max(12, statusBottom + 8)
+        let layout = DYConceptRailLayout.fitting(h - top - extra - floor, avatar: false)
+        let column = showsColumn ? layout.height : 0
+        let centered = max(floor, (h - layout.height) / 2)
+        return .init(layout: layout, bottom: max(floor, min(centered, h - top - extra - column)))
+    }
+
+    /// 右缘那一条里系统状态列（时间 / 信号圈 / 摄像头）的下沿；没有就 0。
+    /// 状态列会随播放隐藏、也可能只报出一部分，Duo 给一个保底值，按钮列不跟着上下跳：
+    /// 外屏三成（摄像头 + 静音标 + 时间 + 信号圈），内屏没有摄像头，不到两成
+    @MainActor static func statusBottom(_ geo: GeometryProxy) -> CGFloat {
+        guard #available(iOS 27.1, *) else { return 0 }
+        let h = geo.size.height
+        // 往右多量一段：按钮列对齐状态列时，容器右缘会比屏幕右缘靠里
+        let strip = CGRect(x: geo.size.width - 80, y: 0, width: 240, height: h)
+        let regions = geo.reservedRegions(kind: .occlusion).filter { $0.isActive }.map(\.frame)
+            .filter { $0.width > 1 && $0.height > 1 }
+        var bottom: CGFloat = 0
+        for f in regions where f.minY < h / 2 && f.intersects(strip) { bottom = max(bottom, f.maxY) }
+        // 左右分栏的左半边够不着状态列，不用让
+        let besideStatus = regions.isEmpty || regions.contains { $0.maxX > strip.minX && $0.minX < strip.maxX }
+        if besideStatus, DYDuoMetrics.isDuoHardware, DYDuoMetrics.windowRightInset > 20 {
+            bottom = max(bottom, h * (DYCapsuleSize.shared.unfolded ? 0.185 : 0.3))
+        }
+        return min(bottom, h * 0.45)
+    }
+}
+
 
 /// 概念简洁：从转发键弹出的漫画对话框（直播间用）。样式、比例和视频的转发对话框一致：尖角指着转发键，点外面或再点转发键收回
 struct DYConceptShareBubble: View {
@@ -938,7 +988,7 @@ struct DYStatusColumnAlign: ViewModifier {
 final class DYCapsuleSize {
     static let shared = DYCapsuleSize()
     static let key = "douyin_concept_capsule_scale_v1"
-    static let range: ClosedRange<Double> = 0.85...1.5
+    static let range: ClosedRange<Double> = 0.85...1.3
     static let autoUnfolded: Double = 1.2
     /// 0 = 自动
     var user: Double = UserDefaults.standard.double(forKey: DYCapsuleSize.key) {

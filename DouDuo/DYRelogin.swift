@@ -31,7 +31,7 @@ struct DYReloginSheet: ViewModifier {
 }
 
 /// 不直接弹登录页：旧 session 仍在时，应先允许用户保留会话完成网页验证。
-private struct DYCommentRecoveryScreen: View {
+struct DYCommentRecoveryScreen: View {
     @Environment(\.dismiss) private var dismiss
     let bridge: DouyinBridge
     var onVerified: (Bool) -> Void

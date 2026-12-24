@@ -330,6 +330,7 @@ extension DouyinBridge {
                                    "enterFrom": meta.enterFrom]
         DYLiveModel.log("DDSEND comment meta send=\(meta.sendCellMS) video=\(meta.videoCellMS) from=\(meta.enterFrom)")
         let operationID = UUID().uuidString
+        DYSessionWatch.shared.noteWrite("comment")
         DYLiveModel.log("DDSEND comment op=\(operationID) phase=prepare")
         // 原生直发（纯文字/回复）：自己签 a_bogus + 登录票据，不等签名页 SDK。
         // 只有「确定没发出去」才回落网页；明确拒绝、结果不明都不再发第二次。
@@ -1602,6 +1603,7 @@ struct DYListPlayer: View {
             }
         }
         .environment(\.dyOpenSettings, { if !offlineLibrary { showSettings = true } })
+        .modifier(DYPlazaHost(isRoot: false))
         // 评论区点头像 / 昵称：先收评论（底部弹层是全屏覆盖），等它退场再开作者主页，否则主页弹不出来
         .environment(\.dyOpenCommentAuthor, { a in
             guard requireConnection() else { return }
@@ -1976,6 +1978,7 @@ final class DYLikeSyncCenter: ObservableObject {
     func record(id: String, item: DYAweme?, liked: Bool) {
         state.record(id: id, item: item, liked: liked)
         lastChange = DYLikeChange(id: id, liked: liked)
+        DYSessionWatch.shared.noteWrite(liked ? "like" : "unlike")
         DYLiveModel.log("DDLIKESYNC record id=\(id) liked=\(liked) pendingAdds=\(state.activePendingAdds().count)")
     }
 
@@ -2621,6 +2624,7 @@ struct DYMineScreen: View {
         do {
             let u = try await bridge.selfProfile()
             user = u; userErr = nil
+            DYSessionWatch.shared.noteHealthy()
             Self.cachedUser = u
             // 作品 / 喜欢列表按 sec_uid 拉：以刚读到的当前账号为准
             bridge.selfSecCache = u.secUid
@@ -2629,6 +2633,15 @@ struct DYMineScreen: View {
             // 有缓存资料时网络抖一下不顶掉页面
             if user == nil { userErr = error.localizedDescription }
             DYLiveModel.log("DDMINE self err " + error.localizedDescription)
+            // 有缓存资料时页面看着正常，登录可能已被作废：用私信接口再核对，确认了就弹登录
+            if user != nil, DYCommentRecoveryScreen.saysLoggedOut(error) {
+                await DYSessionWatch.shared.confirmRevoked(source: .profile, notify: false)
+                if await DYSessionWatch.shared.currentIsRevoked(), DYSessionWatch.shared.claimPrompt() {
+                    autoLoginShown = true
+                    DYLiveModel.log("DDAPPLOGIN auto-show (session revoked)")
+                    showLogin = true
+                }
+            }
         }
         // 同一账号再进来：列表沿用缓存（不清空、不重拉），只有换了账号才重建
         if let u = user, previous?.secUid != u.secUid {
@@ -2912,6 +2925,7 @@ struct DYMineScreen: View {
     private func refreshProfile() async {
         if let u = try? await bridge.selfProfile() {
             user = u; userErr = nil
+            DYSessionWatch.shared.noteHealthy()
             Self.cachedUser = u
         }
     }

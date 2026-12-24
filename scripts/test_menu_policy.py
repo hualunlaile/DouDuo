@@ -160,7 +160,7 @@ class MenuPolicyTests(unittest.TestCase):
         self.assertIn('conceptMoreItems + [DYConceptMoreItem(id: "douyin.settings"', FEED)
         self.assertNotIn("struct DYChromeModePicker", FEED)
         screen = (ROOT / "DouDuo/DYSettingsScreen.swift").read_text()
-        order = ['Text("界面")', 'Text("播放")', 'Text("推荐")', 'Text("存储")', 'Text("关于")']
+        order = ['Text("界面")', 'Text("播放与内容")', 'Text("存储")', 'Text("电视")', 'Text("关于")']
         self.assertNotIn("刷新推荐", screen)
         for section in order:
             self.assertIn(section, screen)

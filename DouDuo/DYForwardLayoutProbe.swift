@@ -6,10 +6,12 @@ struct DYForwardLayoutProbe: View {
     @AppStorage(DDChromeMode.key) private var mode = DDChromeMode.classic.rawValue
     @Environment(\.appTheme) private var theme
     @State private var showing = false
+    @State private var anchor: CGRect = .zero
+    private var concept: Bool { DDChromeMode.isConceptRail(mode) }
     @State private var tab = DYMainTab.home
     @State private var forwardedChat: DYForwardReceipt?
     private let bridge = DouyinBridge(startURL: URL(string: "about:blank")!)
-    private let item = DYAweme(id: "fixture-video", desc: "离线测试视频", width: 720, height: 1280,
+    private let item = DYAweme(id: ProcessInfo.processInfo.environment["DOUDUO_SHARE_WORK"] ?? "fixture-video", desc: "离线测试视频", width: 720, height: 1280,
         duration: 10, play: nil, cover: nil, images: [], author: .init(name: "本地测试", avatar: nil, secUid: nil),
         stats: .init(digg: 0, comment: 0, collect: 0, share: 0), music: "", userDigged: nil, isCollect: nil)
 
@@ -36,14 +38,16 @@ struct DYForwardLayoutProbe: View {
                 Image(systemName: "play.rectangle").font(.system(size: 64)).foregroundStyle(.secondary)
                 Text("离线分享测试").foregroundStyle(.secondary)
                 Button("分享") { showing = true }.accessibilityIdentifier("douyin.share")
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { anchor = $0 }
             }
         }
         .dyBottomSheet(isPresented: Binding(get: { showing && DDChromeMode.isClassic(mode) }, set: { showing = $0 }), kind: .share) {
             DYForwardScreen(item: item)
         }
-        .fullScreenCover(isPresented: Binding(get: { showing && !DDChromeMode.isClassic(mode) }, set: { showing = $0 })) {
+        .fullScreenCover(isPresented: Binding(get: { showing && !DDChromeMode.isClassic(mode) && !concept }, set: { showing = $0 })) {
             DYForwardScreen(item: item).presentationBackground(.clear)
         }
+        .modifier(DYForwardBubblePresentation(item: item, isPresented: Binding(get: { showing && concept }, set: { showing = $0 }), anchor: anchor))
         .modifier(DYForwardFeedbackPresentation(bottomInset: 16))
         .preferredColorScheme(.dark)
     }

@@ -269,6 +269,7 @@ extension DouyinBridge {
     /// 关注 / 取消关注。只在按钮点击时调用，测试不要打这条。
     func followUser(_ uid: String, follow: Bool) async throws -> DYActionResult {
         let args: [String: Any] = ["uid": uid, "type": follow ? "1" : "0"]
+        DYSessionWatch.shared.noteWrite(follow ? "follow" : "unfollow")
         var r = try JSONDecoder().decode(DYFollowWrite.self, from: try await call(Self.followWriteJS, args: args, attempts: 1))
         DYLiveModel.log("DDSEND follow uid=\(uid) type=\(follow ? 1 : 0) status=\(r.status) code=\(r.statusCode ?? -1) follow=\(r.followStatus ?? -1) msg=\(r.msg ?? "-")")
         // 403 = 签名页还没准备好就发了（常见于刚回前台）。关注/取关是幂等的，重新准备签名页后再发一次

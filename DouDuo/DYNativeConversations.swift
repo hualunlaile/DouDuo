@@ -11,6 +11,7 @@ enum DYNativeChat {
 
 @MainActor
 enum DYNativeConversationSync {
+    private static let loginStatus = "私信需要登录，请使用网页版 / 登录"
     private static var lastFull = Date.distantPast
     private static var inflight: Task<DYConversationSync.Outcome, Never>?
 
@@ -23,6 +24,9 @@ enum DYNativeConversationSync {
         if Date().timeIntervalSince(lastFull) < minInterval {
             return .init(rows: cache.snapshot.conversations)
         }
+        // 登录已确认被抖音作废：不再反复请求，重新登录后自动恢复
+        if await DYSessionWatch.shared.currentIsRevoked() { return .init(status: loginStatus) }
+        if let inflight { return await inflight.value }
         let task = Task { @MainActor () -> DYConversationSync.Outcome in
             await run(account: account, bridge: bridge)
         }
@@ -39,13 +43,18 @@ enum DYNativeConversationSync {
         do { all = try await DYNativeIM.shared.loadConversations(maxPages: 10) } catch {
             DYLiveModel.log("DDNATIVECHAT list fail \(error.localizedDescription)")
             if let imErr = error as? DYIMError, imErr.isAuthFatal {
+                Task { await DYSessionWatch.shared.confirmRevoked(source: .messages) }
                 return .init(status: imErr.localizedDescription)
             }
-            if case DYIMError.noLogin = error { return .init(status: "私信需要登录，请使用网页版 / 登录") }
+            if case DYIMError.noLogin = error {
+                Task { await DYSessionWatch.shared.confirmRevoked(source: .messages) }
+                return .init(status: loginStatus)
+            }
             if case DYIMError.noLocalCookie = error { return .init(status: error.localizedDescription) }
             return .init(rows: cache.snapshot.conversations, status: cache.snapshot.conversations.isEmpty ? "私信加载失败，请稍后重试" : nil)
         }
         lastFull = Date()
+        DYSessionWatch.shared.noteHealthy()
         guard cache.accountScope == account else { return .init() }
         // 用户删除过的会话由本地墓碑挡住，不被同步拉回列表；删除后有新消息的会话清掉墓碑回到列表（与官方一致）
         var tombstones = cache.deletedConversations

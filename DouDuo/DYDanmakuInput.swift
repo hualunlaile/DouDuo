@@ -27,18 +27,34 @@ final class DYDanmakuModel: ObservableObject {
         get { feed.items }
         set { feed.items = newValue }
     }
-    @Published var showInput = false
+    @Published var showInput = false { didSet { if !showInput, showEmoji { showEmoji = false } } }
+    /// 输入条上方的表情面板；收起输入条时一起收
+    @Published var showEmoji = false
     @Published var draft = ""
     @Published var sending = false
     private var loaded = false
+    private weak var bridge: DouyinBridge?
+
+    /// 官方表情图整个 App 共用一份，加载过的不会重复拉
+    func loadEmojis() {
+        guard let bridge else { return }
+        Task { await DYEmojiStore.shared.load(bridge: bridge) }
+    }
 
     /// 轮到这条时拉弹幕（一次拉整条视频的）。挂在 `.task(id: isCurrent)` 里调用。
     func load(_ item: DYAweme, isCurrent: Bool, bridge: DouyinBridge?) async {
+        if let bridge { self.bridge = bridge }
         guard isCurrent, !loaded, item.images.isEmpty, let b = bridge else { return }
         loaded = true
+        var askedEmojis = false
         // 接口单次只能拿到约 30 秒的弹幕，长视频按 60 秒窗口边拉边显示
         for await chunk in b.danmakuStream(item.id, durationMs: Int(item.duration * 1000)) {
             items = DYDanmaku.merged(items, chunk)
+            // 弹幕里真有表情代码才去拉表情图，一条视频只问一次
+            if !askedEmojis, chunk.contains(where: { DYDanmakuEmojiText.mayContain($0.text) }) {
+                askedEmojis = true
+                loadEmojis()
+            }
         }
         // 中途滑走会取消任务：标记回 false，回来重新把剩下的窗口补齐
         if Task.isCancelled { loaded = false }
@@ -57,6 +73,7 @@ final class DYDanmakuModel: ObservableObject {
         do {
             let id = try await b.postDanmaku(item.id, text: text, offset: at)
             // 自己发的立刻上屏（从当前时间点开始飘）
+            if DYDanmakuEmojiText.mayContain(text) { loadEmojis() }
             items.append(DYDanmaku(id: id, text: text, offset: at + 0.3))
             items.sort { $0.offset < $1.offset }
             draft = ""
@@ -70,7 +87,7 @@ final class DYDanmakuModel: ObservableObject {
     }
 }
 
-/// 弹幕输入条：输入框 + 发送 + 关闭。
+/// 弹幕输入条：输入框（右侧带表情）+ 发送 + 关闭，表情面板展开在输入框上方。
 struct DYDanmakuBar: View {
     @ObservedObject var model: DYDanmakuModel
     var focused: FocusState<Bool>.Binding
@@ -79,15 +96,43 @@ struct DYDanmakuBar: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        VStack(spacing: 8) {
+            if model.showEmoji {
+                DYLiveEmojiPanel(identifier: "douyin.danmaku.emojiPanel") { model.draft += $0 }
+            }
+            inputRow
+        }
+        .padding(.horizontal, 12)
+        .onChange(of: focused.wrappedValue) { _, on in if on { model.showEmoji = false } }
+    }
+
+    private func toggleEmoji() {
+        let open = !model.showEmoji
+        if open { model.loadEmojis() }
+        focused.wrappedValue = !open
+        withAnimation(.easeOut(duration: 0.2)) { model.showEmoji = open }
+    }
+
+    private var inputRow: some View {
         HStack(spacing: 8) {
-            TextField("", text: $model.draft, prompt: Text("发个弹幕见证当下").foregroundStyle(.white.opacity(0.5)))
-                .foregroundStyle(.white)
-                .focused(focused)
-                .submitLabel(.send)
-                .onSubmit(onSend)
-                .padding(.horizontal, 14).frame(height: 40)
-                .background(Capsule().fill(.black.opacity(0.6)))
-                .accessibilityIdentifier("douyin.danmaku.input")
+            HStack(spacing: 4) {
+                TextField("", text: $model.draft, prompt: Text("发个弹幕见证当下").foregroundStyle(.white.opacity(0.5)))
+                    .foregroundStyle(.white)
+                    .focused(focused)
+                    .submitLabel(.send)
+                    .onSubmit(onSend)
+                    .accessibilityIdentifier("douyin.danmaku.input")
+                Button(action: toggleEmoji) {
+                    Image(systemName: model.showEmoji ? "keyboard" : "face.smiling").font(.system(size: 20))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 40).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(model.showEmoji ? "收起表情" : "表情")
+                .accessibilityIdentifier("douyin.danmaku.emoji")
+            }
+            .padding(.leading, 14).padding(.trailing, 4).frame(height: 40)
+            .background(Capsule().fill(.black.opacity(0.6)))
             Button(action: onSend) {
                 if model.sending { ProgressView().tint(.white) }
                 else { Text("发送").font(.subheadline.weight(.semibold)) }
@@ -103,6 +148,5 @@ struct DYDanmakuBar: View {
             }
             .accessibilityIdentifier("douyin.danmaku.close")
         }
-        .padding(.horizontal, 12)
     }
 }

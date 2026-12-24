@@ -2632,9 +2632,10 @@ struct DYLiveFeed: View {
     }
 }
 
-/// 直播间「小表情」面板：官方表情（跟评论区同一套），点一下把 [名称] 插进输入框，发出去跟官网一样是表情代码
-private struct DYLiveEmojiPanel: View {
+/// 「小表情」面板（直播间和视频弹幕输入条共用）：官方表情（跟评论区同一套），点一下把 [名称] 插进输入框，发出去跟官网一样是表情代码
+struct DYLiveEmojiPanel: View {
     @ObservedObject private var store = DYEmojiStore.shared
+    var identifier = "live.chat.emojiPanel"
     let insert: (String) -> Void
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 8)
 
@@ -2656,7 +2657,7 @@ private struct DYLiveEmojiPanel: View {
         .frame(height: 168)
         .overlay { if store.names.isEmpty { ProgressView() } }
         .background(RoundedRectangle(cornerRadius: 16).fill(.black.opacity(0.55)))
-        .accessibilityIdentifier("live.chat.emojiPanel")
+        .accessibilityIdentifier(identifier)
     }
 }
 

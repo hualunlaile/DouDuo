@@ -56,6 +56,7 @@ struct DYFeedLivePage: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dyRootRailTab) private var rootRailTab
     @Environment(\.dyOpenSettings) private var openSettings
+    @Environment(\.dyOpenPlaza) private var openPlaza
     @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
     @AppStorage(DYConceptMetrics.capsuleLeftKey) private var capsuleLeftSetting = false
     /// 胶囊靠左：直播间的信息块给左边的胶囊让位
@@ -323,6 +324,9 @@ struct DYFeedLivePage: View {
                 DYConceptMoreItem(id: DYVideoFit.moreIdentifier, title: "铺满", icon: "rectangle.expand.vertical",
                                   isOn: fillWidth, closes: false) { fillWidth.toggle() },
             ]
+            if let openPlaza {
+                out.append(DYConceptMoreItem(id: "douyin.plaza", title: "壁纸广场", icon: "photo.stack", action: openPlaza))
+            }
             if let openSettings {
                 out.append(DYConceptMoreItem(id: "douyin.settings", title: "设置", icon: "gearshape", action: openSettings))
             }

@@ -29,7 +29,12 @@ check('DYLogoutBlock.install(in: config)' in src['DouyinMessages.swift'], 'forwa
 check('DYSessionWatch.shared.start()' in src['DouDuoApp.swift'], 'watch starts at launch')
 check('DYSessionWatch.shared.suppressed += 1' in src['DYAccounts.swift'], 'app sign-out/switch suppresses alert')
 check('loginScreenOpen = true' in src['DYAppLogin.swift'], 'login screen suppresses alert')
-check('DYSessionLostAlert' in src['DouyinFeedView.swift'], 'root shows session-lost alert')
+check(src['DouyinFeedView.swift'].count('.modifier(DYSessionLostAlert {') == 2, 'both root layouts show session-lost alert')
+conv = (root / 'DouDuo/DYNativeConversations.swift').read_text()
+check('confirmRevoked(source: .messages)' in conv, 'message list login failure triggers revoke check')
+check(conv.index('currentIsRevoked()') < conv.index('await run(account'), 'polling stops before request once revoked')
+mine = (root / 'DouDuo/DouyinExtras.swift').read_text()
+check('confirmRevoked(source: .profile, notify: false)' in mine, 'cached profile page also checks revoke')
 check('sessionGone' in src['DYRelogin.swift'] and 'Button("重新登录")' in src['DYRelogin.swift'], 'comment recovery offers relogin when session gone')
 check('passport/web/logout' not in re.sub(r'//[^\n]*', '', src['DYAccounts.swift']), 'app itself never calls douyin logout')
 
@@ -46,7 +51,7 @@ check(re.search(r'a\.id == store\.currentID, await DYLoginState\.hasSession\(\)'
 swift = r'''
 import Foundation
 import WebKit
-''' + re.search(r'(    nonisolated static func isLoss.*?\n    \})', guard, re.S)[1].replace('nonisolated ', '').join(['enum W {\n', '\n']) + re.search(r'(    nonisolated static func shouldRestoreAtLaunch.*?\n    \})', guard, re.S)[1].replace('nonisolated ', '') + '\n}\n' + r'''
+''' + re.search(r'(    nonisolated static func isLoss.*?\n    \})', guard, re.S)[1].replace('nonisolated ', '').join(['enum W {\n', '\n']) + re.search(r'(    nonisolated static func shouldRestoreAtLaunch.*?\n    \})', guard, re.S)[1].replace('nonisolated ', '') + '\n' + re.search(r'(    nonisolated static func isRevoked.*?\n    \})', guard, re.S)[1].replace('nonisolated ', '') + '\n}\n' + r'''
 var fails = 0
 func check(_ ok: Bool, _ n: String) { print((ok ? "PASS " : "FAIL ") + n); if !ok { fails += 1 } }
 check(W.isLoss(before: "a", now: nil, suppressed: false), "session vanished → loss")
@@ -57,6 +62,16 @@ check(!W.isLoss(before: nil, now: "b", suppressed: false), "login → no alert")
 check(W.shouldRestoreAtLaunch(session: nil, hasCurrentAccount: true), "launch lost cookie with saved account → restore")
 check(!W.shouldRestoreAtLaunch(session: "a", hasCurrentAccount: true), "launch with cookie → no restore")
 check(!W.shouldRestoreAtLaunch(session: nil, hasCurrentAccount: false), "signed out → no restore")
+
+func rv(_ m: Bool, _ p: Bool, _ b: String?, _ n: String?, _ s: Bool = false) -> Bool {
+  W.isRevoked(messagesLoggedOut: m, profileLoggedOut: p, before: b, now: n, suppressed: s)
+}
+check(rv(true, true, "a", "a"), "both endpoints logged out, cookie kept → revoked")
+check(!rv(true, false, "a", "a"), "only messages logged out → not revoked")
+check(!rv(false, true, "a", "a"), "only profile logged out → not revoked")
+check(!rv(true, true, "a", "b"), "session renewed during check → not revoked")
+check(!rv(true, true, nil, nil), "no session → not revoked")
+check(!rv(true, true, "a", "a", true), "app switching or login open → not revoked")
 
 final class Nav: NSObject, WKNavigationDelegate {}
 let rules = ''' + json.dumps(rules_src) + r'''

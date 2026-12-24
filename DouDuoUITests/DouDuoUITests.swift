@@ -34,6 +34,9 @@ final class DouDuoUITests: XCTestCase {
             XCTAssertTrue(settings.waitForExistence(timeout: 5))
             settings.tap()
             XCTAssertTrue(form.waitForExistence(timeout: 5))
+            let group = app.buttons["settings.group.playback"].firstMatch
+            for _ in 0..<6 where !(group.exists && group.isHittable) { app.swipeUp() }
+            XCTAssertTrue(group.waitForExistence(timeout: 5)); group.tap()
             return visibleToggle()
         }
         func set(_ toggle: XCUIElement, to value: String) {
@@ -499,6 +502,59 @@ final class DouDuoUITests: XCTestCase {
         enterStrangers()
         sleep(1)
         app.buttons["douyin.messages.back"].firstMatch.tap()
+    }
+
+    /// TikTok 概念版：转发面板贴底铺宽；连接过电视才有两个电视入口
+    func testShareTikTokPanel() throws {
+        continueAfterFailure = false
+        for tv in [true, false] {
+            let app = XCUIApplication()
+            app.launchEnvironment = ["DOUDUO_SHARE_LAYOUT": "1", "DOUDUO_FORWARD_LAYOUT_FIXTURE": "1", "DOUDUO_MESSAGE_FIXTURE": "1",
+                                     "DOUDUO_CHROME_MODE": "conceptTikTok", "DOUDUO_TV_FIXTURE": tv ? "1" : "0",
+                                     "DOUDUO_FORWARD_COMPOSE_FIXTURE": "1", "DTV_PLAZA_SIGN": "测试昵称"]
+            app.launchArguments += ["-douyin_muted_v1", "YES", "-douyin_autoplay_v1", "NO"]
+            addTeardownBlock { app.terminate() }
+            app.launch()
+            XCTAssertTrue(app.buttons["douyin.share"].waitForExistence(timeout: 15))
+            app.buttons["douyin.share"].tap()
+            let copy = app.buttons["douyin.forward.action.copy"]
+            XCTAssertTrue(copy.waitForExistence(timeout: 10))
+            sleep(1)
+            attach(app, "share-tiktok-tv-\(tv)")
+            let window = app.windows.firstMatch.frame
+            for id in ["copy", "download", "other"] { // 复制短链要有登录网页，夹具里没有
+                let b = app.buttons["douyin.forward.action.\(id)"]
+                XCTAssertTrue(b.exists && b.isHittable, id)
+                XCTAssertTrue(window.contains(b.frame), id)
+            }
+            let wall = app.buttons["douyin.forward.action.tvwallpaper"], plaza = app.buttons["douyin.forward.action.tvplaza"]
+            XCTAssertEqual(wall.exists, tv)
+            XCTAssertEqual(plaza.exists, tv)
+            if tv {
+                plaza.tap()
+                let cancel = app.alerts.buttons["取消"]
+                XCTAssertTrue(cancel.waitForExistence(timeout: 5), "发到广场前要先确认")
+                XCTAssertTrue(app.alerts.buttons["匿名发布"].exists)
+                XCTAssertTrue(app.alerts.buttons["用抖音名「测试昵称」发布"].exists)
+                attach(app, "share-tiktok-plaza-confirm")
+                cancel.tap()
+            }
+            app.buttons["douyin.forward.contact.1|fixture-user-a"].tap()
+            XCTAssertTrue(app.buttons["douyin.forward.send"].waitForExistence(timeout: 5))
+            sleep(1)
+            attach(app, "share-tiktok-compose-\(tv)")
+            let note = app.textViews["douyin.forward.note"].exists ? app.textViews["douyin.forward.note"] : app.textFields["douyin.forward.note"]
+            note.tap()
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
+            sleep(1)
+            attach(app, "share-tiktok-keyboard-\(tv)")
+            XCTAssertTrue(app.buttons["douyin.forward.send"].isHittable, "键盘弹出后发送键还要点得到")
+            XCTAssertLessThanOrEqual(app.buttons["douyin.forward.send"].frame.maxY, keyboard.frame.minY)
+            app.buttons["douyin.forward.close"].tap()
+            XCTAssertTrue(app.buttons["douyin.forward.close"].waitForNonExistence(timeout: 3))
+            app.terminate()
+        }
     }
 
     func testShareLargeText() throws {
@@ -1451,6 +1507,9 @@ final class DouDuoUITests: XCTestCase {
             let settings = app.buttons["设置"].firstMatch
             XCTAssertTrue(settings.waitForExistence(timeout: 5))
             settings.tap()
+            let group = app.buttons["settings.group.feed"].firstMatch
+            for _ in 0..<6 where !(group.exists && group.isHittable) { app.swipeUp() }
+            XCTAssertTrue(group.waitForExistence(timeout: 5)); group.tap()
             let manage = app.buttons["douyin.hashtags.manage"].firstMatch
             for _ in 0..<4 where !manage.isHittable { app.swipeUp() }
             XCTAssertTrue(manage.waitForExistence(timeout: 5), app.debugDescription)
@@ -3160,11 +3219,12 @@ final class DouDuoUITests: XCTestCase {
             let settings = app.buttons["douyin.settings"]
             XCTAssertTrue(settings.waitForExistence(timeout: 5))
             settings.tap()
+            let group = app.buttons["settings.group.danmaku"].firstMatch
+            for _ in 0..<6 where !(group.exists && group.isHittable) { app.swipeUp() }
+            XCTAssertTrue(group.waitForExistence(timeout: 5)); group.tap()
             XCTAssertTrue(app.switches["douyin.danmaku.enabled"].waitForExistence(timeout: 5))
         }
         openSettings()
-        // 弹幕细项默认折叠，先展开
-        if !app.buttons["douyin.danmaku.density"].exists { app.buttons["settings.danmaku.expand"].tap() }
         for title in ["稀疏", "密集", "标准"] {
             app.buttons["douyin.danmaku.density"].tap()
             let option = app.buttons[title]

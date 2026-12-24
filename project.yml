@@ -9,8 +9,8 @@ packages:
     path: Vendor/VLCKit
 settings:
   base:
-    MARKETING_VERSION: 3.1.6
-    CURRENT_PROJECT_VERSION: "166"
+    MARKETING_VERSION: 3.2.1
+    CURRENT_PROJECT_VERSION: "167"
     SWIFT_VERSION: "5.0"
     # 编译产物里只留相对路径（#file / 断言 / 调试信息），不写入本机用户目录
     OTHER_SWIFT_FLAGS: "$(inherited) -file-prefix-map $(HOME)=~ -debug-prefix-map $(HOME)=~"
@@ -42,14 +42,16 @@ targets:
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsArbitraryLoads: YES
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: 保存视频和图集到相册
-        INFOPLIST_KEY_NSCameraUsageDescription: 发布作品时拍摄视频或照片
+        INFOPLIST_KEY_NSCameraUsageDescription: 发布作品时拍摄视频或照片，扫电视上的二维码
         INFOPLIST_KEY_NSMicrophoneUsageDescription: 发布作品时录制视频的声音
-        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: 发布作品时从相册选择视频或图片
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: 发布作品、传电视壁纸时从相册选择视频或图片
     info:
       path: DouDuo/Info.plist
       properties:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSLocalNetworkUsageDescription: 抖多需要访问本地网络，才能找到家里的电视，看它正在播什么，给它装应用、传壁纸
+        NSBonjourServices: ["_douduo._tcp", "_adb._tcp"]
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         # 后台播放：默认仍是切后台就停声；只有「更多」菜单里打开「后台播放」才会继续响（代码里按开关判断）

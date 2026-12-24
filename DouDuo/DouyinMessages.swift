@@ -4106,8 +4106,31 @@ struct DYForwardScreen: View {
     @State private var shortLinking = false
     @State private var saving = false
     @State private var saveMessage: String?
+    /// 连接过电视才给「设为电视壁纸」「发到壁纸广场」；打开面板时查一次
+    @State private var tvKnown = false
+    @State private var tvLinked = false
+    @State private var linkingTV = false
+    @State private var confirmPlaza = false
+    /// 可以用来署名的抖音昵称，空 = 没登录
+    @State private var plazaName: String?
+    @State private var keyboardTop: CGFloat?
+    @AppStorage(DYConceptMetrics.capsuleLeftKey) private var capsuleOnLeft = false
 
-    private var actions: [DYForwardPanelAction] {
+    private var tvActions: [DYForwardPanelAction] {
+        guard tvKnown, onlineActionsAllowed else { return [] }
+        let tv = DTVForward.shared
+        return [.init(id: DTVForward.wallpaperID, title: "设为电视壁纸", symbol: "tv",
+                      detail: tv.wallpaperNote ?? (tvLinked ? "传完直接换上" : "先扫一次电视上的码")),
+                .init(id: DTVForward.plazaID, title: "发到壁纸广场", symbol: "photo.on.rectangle.angled",
+                      detail: tv.sharing ? "正在发…" : "所有人都能看到")]
+    }
+    private func checkTV() {
+        tvKnown = DTVForward.everConnected()
+        tvLinked = DTVForward.canSendWallpaper
+    }
+
+    private var actions: [DYForwardPanelAction] { tvActions + baseActions }
+    private var baseActions: [DYForwardPanelAction] {
         var result: [DYForwardPanelAction] = []
         if !onlineActionsAllowed {
             result.append(.init(id: "copy", title: "复制链接", symbol: "link"))
@@ -4220,6 +4243,65 @@ struct DYForwardScreen: View {
         .onAppear { withAnimation(.spring(response: 0.34, dampingFraction: 0.55)) { bubbleShown = true } }
         .sensoryFeedback(.impact(weight: .medium, intensity: 0.8), trigger: bubbleShown) { _, open in open }
     }
+    /// TikTok 概念版：转发键在底部横排里，从它旁边长出来的对话框只剩半屏宽。改成贴底的宽面板，只给导航胶囊让位
+    private var bottomPanel: some View {
+        GeometryReader { geo in
+            let frame = geo.frame(in: .global)
+            let keyboard = keyboardTop.map { max(0, frame.maxY - $0) } ?? 0
+            let reserve = DYConceptMetrics.trailingReserve
+            let room = max(0, geo.size.width - reserve - 10)
+            let bottom = keyboard > 0 ? keyboard + 8 : 24
+            let limit = max(120, geo.size.height - bottom - 60)
+            let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
+            ZStack(alignment: capsuleOnLeft ? .bottomTrailing : .bottomLeading) {
+                Color.black.opacity(bubbleShown ? 0.3 : 0)
+                    .contentShape(Rectangle())
+                    .onTapGesture { DYLiveModel.log("DDFORWARD panel close src=outside"); close() }
+                    .accessibilityHidden(true)
+                // 矮屏（横放）放不下时在面板里上下滑
+                ScrollView(.vertical, showsIndicators: false) {
+                    DYNativeForwardPanel(contacts: accountPrepared && onlineActionsAllowed ? model.contacts : [],
+                                         loading: onlineActionsAllowed && (!accountPrepared || model.loading || model.sending),
+                                         status: onlineActionsAllowed
+                                             ? (accountPrepared ? (model.sendIssue ?? (selected != nil && !model.sending ? "" : saveMessage ?? model.message)) : "正在恢复朋友缓存…")
+                                             : (saveMessage ?? "联网后可私信分享"),
+                                         actions: actions,
+                                         onContact: selectRecipient,
+                                         onAction: perform, onClose: { close() },
+                                         selectedID: nativeSend ? selected?.id : nil, composer: nativeSend ? shareComposer : nil,
+                                         onMore: nativeSend && !model.contacts.isEmpty ? { groupsOnly = false; query = ""; showContacts = true } : nil,
+                                         contactOverride: webPicker ? pickerRow(avatar: 60) : nil,
+                                         bare: true, wide: true, typing: keyboard > 0)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .background {
+                            GeometryReader { p in Color.clear.preference(key: DYForwardBubbleHeightKey.self, value: p.size.height) }
+                        }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(width: min(560, room), height: bubbleHeight > 0 ? min(bubbleHeight, limit) : limit)
+                .clipShape(shape)
+                .glassEffect(.regular.tint(Color.black.opacity(0.6)), in: shape)
+                .frame(width: room)
+                .padding(capsuleOnLeft ? .trailing : .leading, 10)
+                .padding(.bottom, bottom)
+                .offset(y: bubbleShown ? 0 : 60)
+                .opacity(bubbleShown ? 1 : 0)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("douyin.forward.bottomPanel")
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .onPreferenceChange(DYForwardBubbleHeightKey.self) { bubbleHeight = $0 }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { n in
+            guard let f = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            withAnimation(.easeOut(duration: 0.25)) { keyboardTop = f.minY }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(.easeOut(duration: 0.25)) { keyboardTop = nil }
+        }
+        .onAppear { withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) { bubbleShown = true } }
+        .sensoryFeedback(.impact(weight: .medium, intensity: 0.8), trigger: bubbleShown) { _, open in open }
+    }
     private func close() {
         guard let onBubbleClose else { dismiss(); return }
         withAnimation(.easeIn(duration: 0.16)) { bubbleShown = false }
@@ -4227,7 +4309,8 @@ struct DYForwardScreen: View {
     }
     var body: some View {
         Group {
-            if let bubbleAnchor { bubblePanel(bubbleAnchor) }
+            if bubbleAnchor != nil, DDChromeMode(rawValue: mode)?.bottomActions == true { bottomPanel }
+            else if let bubbleAnchor { bubblePanel(bubbleAnchor) }
             else if usesClassicLayout { classicPanel } else { upstreamPanel }
         }
         .task(id: copiedLink) {
@@ -4301,9 +4384,25 @@ struct DYForwardScreen: View {
         }
         .sheet(isPresented: $showLogin, onDismiss: { Task { await restorePeople() } }) { DYForwardOfficialScreen(item: item) }
         .sheet(isPresented: $showOtherApps) { DYForwardSystemShare(url: item.webURL) }
+        // 只连过遥控器的：先扫一次壁纸二维码，连上后接着传，不用再点一遍
+        .sheet(isPresented: $linkingTV, onDismiss: {
+            checkTV()
+            if tvLinked { DTVForward.shared.setWallpaper(item.webURL); close() }
+        }) {
+            NavigationStack {
+                DTVWallpaperView()
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { linkingTV = false }.accessibilityIdentifier("douyin.forward.tv.done") } }
+            }
+        }
+        .alert("发到壁纸广场？", isPresented: $confirmPlaza) {
+            Button("匿名发布") { sharePlaza(signed: false) }
+            if let plazaName { Button("用抖音名「\(plazaName)」发布") { sharePlaza(signed: true) } }
+            Button("取消", role: .cancel) {}
+        } message: { Text("发布后所有人都能看到这个作品。" + (plazaName == nil ? "" : "用抖音名发布会显示你的昵称和头像。") + "只保存链接，不保存视频。请只分享公开且适合当壁纸的作品，如涉及侵权或违规，我们会下架。") }
         .task(id: onlineActionsAllowed) { if onlineActionsAllowed { await restorePeople() } }
         .onAppear {
             panelVisible = true
+            checkTV()
             model.presented = true
             model.cancelIdleRelease()
             model.resetRevive()
@@ -4327,7 +4426,17 @@ struct DYForwardScreen: View {
         }
     }
     private var webPicker: Bool { onlineActionsAllowed && !DYForwardWebModel.nativeCard && (!model.layoutFixture || DYForwardWebModel.pickerFixture) }
-    private var nativeSend: Bool { onlineActionsAllowed && DYForwardWebModel.nativeCard && !model.layoutFixture }
+    private func sharePlaza(signed: Bool) {
+        DTVForward.shared.shareToPlaza(item.webURL, video: item.images.isEmpty, signed: signed)
+        close()
+    }
+    private var nativeSend: Bool {
+        #if DEBUG
+        // 布局测试要看捎句话那一屏；夹具里点发送不会发出任何消息
+        if model.layoutFixture, ProcessInfo.processInfo.environment["DOUDUO_FORWARD_COMPOSE_FIXTURE"] == "1" { return true }
+        #endif
+        return onlineActionsAllowed && DYForwardWebModel.nativeCard && !model.layoutFixture
+    }
     private func pickerRow(avatar: CGFloat) -> AnyView {
         let height = avatar + 8 + 42
         return AnyView(VStack(alignment: .leading, spacing: WuWeiDesign.Spacing.sm) {
@@ -4484,6 +4593,11 @@ struct DYForwardScreen: View {
                     DYActionHUD.show("保存失败", icon: "exclamationmark.circle.fill")
                 }
             }
+        case DTVForward.wallpaperID:
+            guard tvLinked else { linkingTV = true; return }
+            DTVForward.shared.setWallpaper(item.webURL)
+            close()
+        case DTVForward.plazaID: plazaName = DTVForward.signName; confirmPlaza = true
         case "other": showOtherApps = true
         case "login": showLogin = true
         case "retry": model.web?.reload()

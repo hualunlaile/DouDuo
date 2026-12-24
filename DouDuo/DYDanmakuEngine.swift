@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import QuartzCore
 
@@ -39,6 +40,40 @@ enum DYDanmakuStyle {
     static let maxDelay: Double = 2.5
 }
 
+// MARK: - danmaku-emoji-text
+/// 弹幕正文拆成「文字 / 官方表情」两种片段。只认表情库里有的 [名称]，其余方括号内容照原样当文字。
+enum DYDanmakuEmojiText {
+    enum Piece: Equatable { case text(String), emoji(String) }
+
+    /// 可能带表情代码（只看有没有成对的方括号，便宜，用来决定要不要加载表情图）
+    static func mayContain(_ s: String) -> Bool {
+        guard let open = s.firstIndex(of: "[") else { return false }
+        return s[open...].contains("]")
+    }
+
+    static func split(_ s: String, isEmoji: (String) -> Bool) -> [Piece] {
+        var out: [Piece] = []
+        var buf = ""
+        var i = s.startIndex
+        while i < s.endIndex {
+            if s[i] == "[", let close = s[i...].firstIndex(of: "]"), s.distance(from: i, to: close) <= 14 {
+                let name = String(s[i...close])
+                if isEmoji(name) {
+                    if !buf.isEmpty { out.append(.text(buf)); buf = "" }
+                    out.append(.emoji(name))
+                    i = s.index(after: close)
+                    continue
+                }
+            }
+            buf.append(s[i])
+            i = s.index(after: i)
+        }
+        if !buf.isEmpty { out.append(.text(buf)) }
+        return out
+    }
+}
+// MARK: - danmaku-emoji-text-end
+
 /// 一条正在屏上飞的弹幕
 private struct DYFlying {
     let id: String
@@ -79,6 +114,9 @@ final class DYDanmakuEngineView: UIView {
     private var lastT: Double = -1
     private var deduplicate = true
     private var maxPerSecond = 4
+    /// 官方表情图：整套加载完才换上，之前先按文字画
+    private var emojis: [String: UIImage] = [:]
+    private var emojiWatch: AnyCancellable?
     private var spawnedAt: [Double] = []      // 最近一秒的出场时刻（限流）
     // 诊断
     private var lastTS: CFTimeInterval = 0
@@ -93,6 +131,25 @@ final class DYDanmakuEngineView: UIView {
         backgroundColor = .clear
         clip.masksToBounds = true
         layer.addSublayer(clip)
+        // names 在整套表情图加载完时只发一次；images 是一张一张发的，不能拿来触发重画。
+        // @Published 在赋值前发出，隔一轮主线程再读
+        emojiWatch = DYEmojiStore.shared.$names
+            .filter { !$0.isEmpty }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.adoptEmojis() } }
+    }
+
+    /// 表情图到齐：只作废带表情代码的文字图，还没出场的在后台重画；已经在飞的不动
+    private func adoptEmojis() {
+        emojis = DYEmojiStore.shared.images
+        for d in queue where DYDanmakuEmojiText.mayContain(d.text) {
+            images[d.id] = nil
+            sizes[d.id] = nil
+        }
+        renderGen &+= 1
+        rendering.removeAll()
+        prerenderedTo = 0
+        prerender()
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -171,9 +228,9 @@ final class DYDanmakuEngineView: UIView {
         let todo = queue[from..<end].filter { images[$0.id] == nil && !rendering.contains($0.id) }
         guard !todo.isEmpty else { return }
         for d in todo { rendering.insert(d.id) }
-        let fs = fontSize, op = textOpacity, gen = renderGen, scale = window?.screen.scale ?? 3
+        let fs = fontSize, op = textOpacity, gen = renderGen, emojis = emojis, scale = window?.screen.scale ?? 3
         Self.renderQueue.async { [weak self] in
-            let out = todo.map { ($0.id, Self.draw($0.text, fontSize: fs, opacity: op, scale: scale)) }
+            let out = todo.map { ($0.id, Self.draw($0.text, emojis: emojis, fontSize: fs, opacity: op, scale: scale)) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 for (id, _) in out { self.rendering.remove(id) }
@@ -359,14 +416,14 @@ final class DYDanmakuEngineView: UIView {
     private func image(for d: DYDanmaku) -> CGImage? {
         if let i = images[d.id] { return i }
         if images.count > 800 { images.removeAll(); sizes.removeAll() }
-        let r = Self.draw(d.text, fontSize: fontSize, opacity: textOpacity, scale: window?.screen.scale ?? 3)
+        let r = Self.draw(d.text, emojis: emojis, fontSize: fontSize, opacity: textOpacity, scale: window?.screen.scale ?? 3)
         images[d.id] = r.image
         sizes[d.id] = r.size
         return r.image
     }
 
     /// 画一条弹幕的文字图（任意线程可调）。标准色域就够：弹幕是白字，不需要广色域缓冲
-    nonisolated private static func draw(_ s: String, fontSize: CGFloat, opacity: CGFloat, scale: CGFloat) -> (image: CGImage?, size: CGSize) {
+    nonisolated private static func draw(_ s: String, emojis: [String: UIImage], fontSize: CGFloat, opacity: CGFloat, scale: CGFloat) -> (image: CGImage?, size: CGSize) {
         let font = UIFont.systemFont(ofSize: fontSize, weight: .semibold)
         let shadow = NSShadow()
         shadow.shadowColor = UIColor.black.withAlphaComponent(0.7)
@@ -375,8 +432,19 @@ final class DYDanmakuEngineView: UIView {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font, .foregroundColor: UIColor.white.withAlphaComponent(opacity), .shadow: shadow,
         ]
-        let text = s as NSString
-        let size = text.size(withAttributes: attrs)
+        let pieces = !emojis.isEmpty && DYDanmakuEmojiText.mayContain(s)
+            ? DYDanmakuEmojiText.split(s) { emojis[$0] != nil } : [.text(s)]
+        // 表情比字略大，最大字号时整条也不超过行高
+        let side = fontSize + 4
+        let widths = pieces.map { piece -> CGFloat in
+            switch piece {
+            case .text(let t): return (t as NSString).size(withAttributes: attrs).width
+            case .emoji: return side + 2
+            }
+        }
+        let textHeight = (s as NSString).size(withAttributes: attrs).height
+        let hasEmoji = pieces.contains { if case .emoji = $0 { return true } else { return false } }
+        let size = CGSize(width: widths.reduce(0, +), height: hasEmoji ? max(textHeight, side) : textHeight)
         let pad: CGFloat = 3
         let box = CGSize(width: ceil(size.width) + pad * 2, height: ceil(size.height) + pad * 2)
         let fmt = UIGraphicsImageRendererFormat()
@@ -384,7 +452,21 @@ final class DYDanmakuEngineView: UIView {
         fmt.opaque = false
         fmt.preferredRange = .standard
         let img = UIGraphicsImageRenderer(size: box, format: fmt).image { _ in
-            text.draw(at: CGPoint(x: pad, y: pad), withAttributes: attrs)
+            var x = pad
+            for (piece, width) in zip(pieces, widths) {
+                switch piece {
+                case .text(let t):
+                    (t as NSString).draw(at: CGPoint(x: x, y: pad + (size.height - textHeight) / 2), withAttributes: attrs)
+                case .emoji(let name):
+                    if let img = emojis[name] {
+                        let k = side / max(img.size.width, img.size.height, 1)
+                        let w = img.size.width * k, h = img.size.height * k
+                        img.draw(in: CGRect(x: x + (width - w) / 2, y: pad + (size.height - h) / 2, width: w, height: h),
+                                 blendMode: .normal, alpha: opacity)
+                    }
+                }
+                x += width
+            }
         }
         return (img.cgImage, box)
     }

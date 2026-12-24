@@ -8,11 +8,12 @@ import WebKit
 /// 发了 `www.douyin.com/passport/web/logout/`；抖多原生代码没有调用任何登出（无 DDACCOUNT sign-out）。
 /// 随后评论 code 8、信息页账号核对发现身份 cookie 变了。网页为什么要登出（服务端先吊销 / 页面自身逻辑）暂未查明。
 ///
-/// 两件事：
+/// 三件事：
 /// 1. 后台网页（签名页、私信页、直播评论区、转发页）一律拦下 `passport/web/logout` 请求——
 ///    抖多的「退出登录」本来就只清本机 cookie、从不调抖音登出接口（见 DYAccountStore），
 ///    后台页面无人操作却去登出，只会作废这份凭据，存着的账号也切不回来。
 /// 2. 本机 sessionid 从「有」变「没有」且不是 App 自己退出/切换时，弹「抖音登录已失效」，可直接去重新登录。
+/// 3. sessionid 还在、但私信和个人资料接口都说未登录（抖音作废了这次登录）：同样弹一次，并停掉私信轮询。
 enum DYLogoutBlock {
     static let identifier = "dd-block-web-logout-v3"
     /// WebKit 内容规则（严禁使用正则 `|` 分支，WKContentRuleList 编译器不支持 disjunction，必须拆成独立规则）
@@ -245,26 +246,145 @@ final class DYSessionWatch: NSObject, WKHTTPCookieStoreObserver {
     nonisolated static func isLoss(before: String?, now: String?, suppressed: Bool) -> Bool {
         before != nil && now == nil && !suppressed
     }
+
+    // MARK: - 抖音作废登录（本机 cookie 还在，服务端已不认）
+
+    enum RevokeSource: String { case messages, profile }
+
+    /// 已确认被作废的那份 sessionid，只放内存；换了新登录自然不再匹配
+    private var revokedSession: String?
+    private var promptPending = false
+    private var probing = false
+    private var lastProbe = Date.distantPast
+    private var lastHealthy: Date?
+    private var writes: [(name: String, at: Date)] = []
+
+    /// 核对没有结论（断网、超时、滑块）时，隔这么久才再核对一次
+    nonisolated static let probeCooldown: TimeInterval = 60
+
+    /// 私信和个人资料两个接口都明确说未登录、期间登录没换过、也不是 App 自己在登录 / 切换，才算被作废
+    nonisolated static func isRevoked(messagesLoggedOut: Bool, profileLoggedOut: Bool,
+                                      before: String?, now: String?, suppressed: Bool) -> Bool {
+        messagesLoggedOut && profileLoggedOut && before != nil && before == now && !suppressed
+    }
+
+    /// 接口正常返回：记下时间；之前若判过作废也一并撤销
+    func noteHealthy() {
+        lastHealthy = Date()
+        revokedSession = nil
+        promptPending = false
+    }
+
+    /// 记最近几次写操作的名字和时间，登录被作废时写进日志，用来对照先后
+    func noteWrite(_ name: String) {
+        writes.append((name, Date()))
+        if writes.count > 8 { writes.removeFirst(writes.count - 8) }
+    }
+
+    /// 当前这份登录是否已确认被作废
+    func currentIsRevoked() async -> Bool {
+        guard let revokedSession else { return false }
+        return await DYLoginState.sessionValue() == revokedSession
+    }
+
+    /// 同一份登录只提示一次：谁先取到谁提示
+    func claimPrompt() -> Bool {
+        defer { promptPending = false }
+        return promptPending
+    }
+
+    /// 一个接口说未登录后，用另一个接口再核对一次。返回 true = 这次刚确认被作废。
+    @discardableResult
+    func confirmRevoked(source: RevokeSource, notify: Bool = true) async -> Bool {
+        if started, !bootDone { await waitUntilBootstrapped() }
+        guard !probing, suppressed == 0, !loginScreenOpen,
+              Date().timeIntervalSince(lastProbe) >= Self.probeCooldown else { return false }
+        probing = true
+        defer { probing = false }
+        guard let before = await DYLoginState.sessionValue(), before != revokedSession else { return false }
+        lastProbe = Date()
+        let other: Bool
+        switch source {
+        case .messages: other = await Self.profileSaysLoggedOut()
+        case .profile: other = await Self.messagesSayLoggedOut()
+        }
+        let now = await DYLoginState.sessionValue()
+        guard Self.isRevoked(messagesLoggedOut: source == .messages || other,
+                             profileLoggedOut: source == .profile || other,
+                             before: before, now: now, suppressed: suppressed > 0 || loginScreenOpen) else {
+            DYLiveModel.log("DDSESSION revoke check src=\(source.rawValue) other=\(other) → not confirmed")
+            return false
+        }
+        revokedSession = before
+        promptPending = true
+        let at = Date()
+        let healthy = lastHealthy.map { "\(Int(at.timeIntervalSince($0)))s" } ?? "-"
+        let recent = writes.map { "\($0.name)@\(Int(at.timeIntervalSince($0.at)))s" }.joined(separator: ",")
+        DYLiveModel.log("DDSESSION revoked by server (cookie present) src=\(source.rawValue) lastOK=\(healthy) writes=\(recent.isEmpty ? "-" : recent)")
+        if notify { NotificationCenter.default.post(name: .dySessionLost, object: DYSessionLostAlert.revoked) }
+        return true
+    }
+
+    private static func profileSaysLoggedOut() async -> Bool {
+        guard let bridge = DouyinBridge.primary else { return false }
+        do { _ = try await bridge.selfProfile(); return false } catch { return DYCommentRecoveryScreen.saysLoggedOut(error) }
+    }
+
+    private static func messagesSayLoggedOut() async -> Bool {
+        do { _ = try await DYNativeIM.shared.loadConversations(maxPages: 1); return false } catch {
+            if case DYIMError.noLogin = error { return true }
+            if let imErr = error as? DYIMError, imErr.isAuthFatal { return true }
+            return false
+        }
+    }
 }
 
 extension Notification.Name {
-    /// 本机抖音登录被清掉（不是 App 自己退出 / 切换）
+    /// 抖音登录不能用了：本机 cookie 被清掉，或被抖音作废（object 为 DYSessionLostAlert.revoked）
     static let dySessionLost = Notification.Name("douduo.sessionLost")
 }
 
 /// 根界面挂一次：登录丢了弹提示，可直接去登录
 struct DYSessionLostAlert: ViewModifier {
+    static let revoked = "revoked"
     var onRelogin: () -> Void
     @State private var show = false
+    @State private var byServer = false
 
     func body(content: Content) -> some View {
         content
-            .onReceive(NotificationCenter.default.publisher(for: .dySessionLost)) { _ in show = true }
+            .onReceive(NotificationCenter.default.publisher(for: .dySessionLost)) { note in
+                let revoked = note.object as? String == Self.revoked
+                Task { @MainActor in await present(revoked: revoked) }
+            }
             .alert("抖音登录已失效", isPresented: $show) {
                 Button("重新登录") { onRelogin() }
                 Button("稍后", role: .cancel) {}
             } message: {
-                Text("本机的抖音登录被清掉了，评论、私信、关注要重新登录后才能用。未发出的评论草稿还在。")
+                Text(byServer
+                     ? "抖音那边已经不认这次登录了，评论、私信、关注要重新登录后才能用。未发出的评论草稿还在。"
+                     : "本机的抖音登录被清掉了，评论、私信、关注要重新登录后才能用。未发出的评论草稿还在。")
             }
+    }
+
+    /// 上面盖着别的页面时根界面弹不出来，等它关掉再弹；等的期间已经重新登录就不弹了
+    @MainActor private func present(revoked: Bool) async {
+        while Self.covered {
+            guard !Task.isCancelled else { return }
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        }
+        guard !Task.isCancelled else { return }
+        if revoked {
+            guard await DYSessionWatch.shared.currentIsRevoked(), DYSessionWatch.shared.claimPrompt() else { return }
+        } else {
+            guard !(await DYLoginState.hasSession()) else { return }
+        }
+        byServer = revoked
+        show = true
+    }
+
+    @MainActor private static var covered: Bool {
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        return windows.first(where: \.isKeyWindow)?.rootViewController?.presentedViewController != nil
     }
 }

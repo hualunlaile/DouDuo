@@ -254,6 +254,10 @@ final class DYStreakKeeper: ObservableObject {
             DYLiveModel.log("DDSTREAK reason=skip-no-target why=\(reason)")
             return
         }
+        if await DYSessionWatch.shared.currentIsRevoked() {
+            DYLiveModel.log("DDSTREAK reason=skip-revoked why=\(reason)")
+            return
+        }
         guard !running else { return }
         guard !sessionInvalidated else {
             DYLiveModel.log("DDSTREAK reason=skip-session-invalidated why=\(reason)")
@@ -283,6 +287,7 @@ final class DYStreakKeeper: ObservableObject {
         guard !targets.isEmpty else { lastResult = "还没有选择会话"; return }
         guard DYNative.enabled else { lastResult = "需要打开原生私信"; return }
         guard await hasSendCredential() else { lastResult = "需要先登录"; return }
+        if await DYSessionWatch.shared.currentIsRevoked() { lastResult = "抖音登录已失效，请重新登录"; return }
         rollover()
         sessionInvalidated = false
         backoffs.removeAll()

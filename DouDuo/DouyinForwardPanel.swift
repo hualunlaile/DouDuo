@@ -13,6 +13,8 @@ struct DYForwardPanelAction: Identifiable {
     let id: String
     let title: String
     let symbol: String
+    /// 第二行小字，只有电视那两块用
+    var detail: String? = nil
 }
 
 /// 仅负责原生面板内容。父视图控制视频上方的位置、可用宽度、遮罩和发送确认。
@@ -234,7 +236,7 @@ struct DYClassicNativeForwardPanel: View {
         case "download": Color(red: 0.08, green: 0.50, blue: 0.31)
         case "other": Color(red: 0.52, green: 0.29, blue: 0.78)
         case "groups": Color(red: 0.86, green: 0.35, blue: 0.12)
-        case "login": Color(red: 0.05, green: 0.47, blue: 0.56)
+        case "login", DTVForward.wallpaperID, DTVForward.plazaID: Color(red: 0.05, green: 0.47, blue: 0.56)
         default: Color(red: 0.32, green: 0.35, blue: 0.40)
         }
     }
@@ -255,6 +257,14 @@ struct DYUpstreamNativeForwardPanel: View {
     var contactOverride: AnyView? = nil
     /// 不画自己的圆角底和阴影（外面套概念简洁的玻璃对话框）
     var bare = false
+    /// 贴底的宽面板：操作按钮等分整行
+    var wide = false
+    /// 键盘弹着：收起联系人那排，把高度让给输入框和发送键
+    var typing = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var tvActions: [DYForwardPanelAction] { actions.filter { DTVForward.isTV($0.id) } }
+    private var plainActions: [DYForwardPanelAction] { actions.filter { !DTVForward.isTV($0.id) } }
 
     @ScaledMetric(relativeTo: .subheadline) private var itemWidth: CGFloat = 84
     private let avatarSize: CGFloat = 60
@@ -264,7 +274,9 @@ struct DYUpstreamNativeForwardPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             header
 
-            if let contactOverride {
+            if typing, composer != nil {
+                EmptyView()
+            } else if let contactOverride {
                 contactOverride
             } else if contacts.isEmpty {
                 contactStatus
@@ -281,14 +293,19 @@ struct DYUpstreamNativeForwardPanel: View {
             }
 
             if let composer {
-                Divider().padding(.vertical, 16)
+                if !typing { Divider().padding(.vertical, 16) }
                 composer.padding(.horizontal, inset)
             } else if !actions.isEmpty {
+                if !tvActions.isEmpty {
+                    DTVForwardTiles(actions: tvActions, onAction: onAction)
+                        .padding(.horizontal, inset)
+                        .padding(.top, 20)
+                }
                 actionRow
-                    .padding(.top, inset * 2)
+                    .padding(.top, wide || !tvActions.isEmpty ? 20 : inset * 2)
             }
         }
-        .padding(.bottom, inset * 2)
+        .padding(.bottom, wide ? 20 : inset * 2)
         .foregroundStyle(.themeTextPrimary)
         .modifier(DYForwardPanelChrome(bare: bare, radius: inset * 2))
         .accessibilityElement(children: .contain)
@@ -417,7 +434,9 @@ struct DYUpstreamNativeForwardPanel: View {
     /// 概念版对话框（bare）挨着分享键往左长，底部横排时分享键在第 4 格，框比较窄：
     /// 原样排得下就原样；排不下先缩小一档让 4 个都露全，实在不行再横向滑（原来「其他」被切一半）
     @ViewBuilder private var actionRow: some View {
-        if bare {
+        if wide, !typeSize.isAccessibilitySize {
+            actionItems(compact: false, fill: true).padding(.horizontal, WuWeiDesign.Spacing.sm)
+        } else if bare {
             ViewThatFits(in: .horizontal) {
                 actionItems(compact: false).padding(.horizontal, inset)
                 actionItems(compact: true).padding(.horizontal, WuWeiDesign.Spacing.sm)
@@ -434,24 +453,25 @@ struct DYUpstreamNativeForwardPanel: View {
         }
     }
 
-    private func actionItems(compact: Bool) -> some View {
-        HStack(alignment: .top, spacing: compact ? 2 : WuWeiDesign.Spacing.sm) {
-            ForEach(actions) { action in
+    private func actionItems(compact: Bool, fill: Bool = false) -> some View {
+        HStack(alignment: .top, spacing: fill ? 0 : compact ? 2 : WuWeiDesign.Spacing.sm) {
+            ForEach(plainActions) { action in
                 Button { onAction(action.id) } label: {
                     VStack(spacing: compact ? WuWeiDesign.Spacing.sm : WuWeiDesign.Spacing.md) {
                         Image(systemName: action.symbol)
                             .font(compact ? .title3.weight(.semibold) : .title2.weight(.semibold))
                             .frame(width: compact ? 44 : avatarSize, height: compact ? 44 : avatarSize)
-                            .background(Color(uiColor: .systemBackground), in: Circle())
+                            .background(Color(uiColor: fill ? .tertiarySystemFill : .systemBackground), in: Circle())
                             .accessibilityHidden(true)
                         Text(action.title)
                             .font(compact ? .footnote : .subheadline)
-                            .lineLimit(compact ? 1 : nil)
-                            .minimumScaleFactor(compact ? 0.8 : 1)
+                            .lineLimit(compact || fill ? 1 : nil)
+                            .minimumScaleFactor(compact || fill ? 0.8 : 1)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    .frame(width: compact ? 52 : itemWidth)
+                    .frame(width: fill ? nil : compact ? 52 : itemWidth)
+                    .frame(maxWidth: fill ? .infinity : nil)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -493,6 +513,8 @@ struct DYNativeForwardPanel: View {
     var onMore: (() -> Void)? = nil
     var contactOverride: AnyView? = nil
     var bare = false
+    var wide = false
+    var typing = false
     @AppStorage(DDChromeMode.key) private var mode = DDChromeMode.classic.rawValue
     var body: some View {
         if #available(iOS 27.1, *), DDChromeMode.isClassic(mode) {
@@ -501,7 +523,7 @@ struct DYNativeForwardPanel: View {
         } else {
             DYUpstreamNativeForwardPanel(contacts: contacts, loading: loading, status: status, actions: actions,
                                         onContact: onContact, onAction: onAction, onClose: onClose, selectedID: selectedID, composer: composer, onMore: onMore, contactOverride: contactOverride,
-                                        bare: bare)
+                                        bare: bare, wide: wide, typing: typing)
         }
     }
 }
