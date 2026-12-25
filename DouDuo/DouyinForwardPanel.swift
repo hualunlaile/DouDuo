@@ -15,6 +15,8 @@ struct DYForwardPanelAction: Identifiable {
     let symbol: String
     /// 第二行小字，只有电视那两块用
     var detail: String? = nil
+    /// 变灰但还能点，点了说明原因
+    var dimmed = false
 }
 
 /// 仅负责原生面板内容。父视图控制视频上方的位置、可用宽度、遮罩和发送确认。

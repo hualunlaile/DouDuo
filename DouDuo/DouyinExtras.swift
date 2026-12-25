@@ -1171,6 +1171,9 @@ struct DYGrid: View {
     var onRefresh: (() async -> Void)? = nil
     /// 批量管理：非 nil 时进入多选，点格子切换勾选，不再打开播放
     var selection: Binding<Set<String>>? = nil
+    /// 自己的作品：长按「发到壁纸广场」；shared 里的作品带标记
+    var onPlaza: ((DYAweme) -> Void)? = nil
+    var shared: Set<String> = []
     /// 搜索用：只有用户手指拖动过、且底部进入可视区才翻页（不在列表刚出来时自动拉下一页）
     var loadOnlyOnUserScroll = false
     private let cols = [GridItem(.adaptive(minimum: 140), spacing: 2)]
@@ -1194,16 +1197,34 @@ struct DYGrid: View {
                         .accessibilityIdentifier(on ? "douyin.grid.selected" : "douyin.grid.unselected")
                 }
             }
+            .overlay(alignment: .bottomTrailing) {
+                if shared.contains(a.id) {
+                    Image(systemName: "photo.stack.fill").font(.caption).foregroundStyle(.white)
+                        .padding(5).background(.black.opacity(0.45), in: Circle()).padding(6)
+                        .accessibilityLabel("已发到壁纸广场")
+                }
+            }
         }
             .buttonStyle(.plain)
             .accessibilityIdentifier("douyin.grid.item.\(a.id)")
             .id(a.id)
             .onAppear { if a.id == focusID { focusVisible = true } }
             .onDisappear { if a.id == focusID { focusVisible = false } }
-        if selection == nil, let onRemove, let removeTitle {
+        // 进出多选时外层结构不能变：换分支后格子还留着旧的点击动作，会直接打开作品。多选时只把菜单清空
+        if let onRemove, let removeTitle {
             button.contextMenu {
-                Button(removeTitle, systemImage: "minus.circle", role: .destructive) { onRemove(a) }
-                    .accessibilityIdentifier("douyin.grid.remove")
+                if selection == nil {
+                    Button(removeTitle, systemImage: "minus.circle", role: .destructive) { onRemove(a) }
+                        .accessibilityIdentifier("douyin.grid.remove")
+                }
+            }
+        } else if let onPlaza {
+            button.contextMenu {
+                if selection == nil {
+                    Button(a.limited == true ? "未公开，不能发到壁纸广场" : "发到壁纸广场", systemImage: "photo.stack") { onPlaza(a) }
+                        .disabled(a.limited == true)
+                        .accessibilityIdentifier("douyin.grid.plaza")
+                }
             }
         } else {
             button
@@ -2549,6 +2570,9 @@ struct DYMineScreen: View {
     @State private var batchBusy = false
     @State private var confirmBatch: DYMineBatch?
     @State private var moveTarget: [String]?
+    /// 准备发到壁纸广场的自己的作品
+    @State private var plazaPick: [DYAweme] = []
+    @State private var plazaMine = false
     /// 「收藏」下的分类（网页版同款：收藏夹 / 视频 / 音乐 / 合集 / 短剧）
     @State private var collectSub: DYCollectSub = .video
     /// 这次打开期间已经自动弹过登录：放在静态里——简洁 / 极简模式在信息 ⇄ 我的之间切换会重建「我的」，
@@ -2668,15 +2692,21 @@ struct DYMineScreen: View {
             }
             header.padding(.horizontal, 16).padding(.bottom, 12)
             if user != nil {
-                Button { showUpload = true } label: {
-                    Label("发布作品", systemImage: "plus.circle.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
+                HStack(spacing: 10) {
+                    Button { showUpload = true } label: {
+                        Label("发布作品", systemImage: "plus.circle.fill").frame(maxWidth: .infinity)
+                    }
+                    .tint(.pink)
+                    .accessibilityIdentifier("douyin.mine.upload")
+                    Button { plazaMine = true } label: {
+                        Label("我的广场作品", systemImage: "photo.stack").frame(maxWidth: .infinity)
+                    }
+                    .accessibilityIdentifier("douyin.mine.plaza")
                 }
+                .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                 .buttonStyle(.bordered)
-                .tint(.pink)
                 .padding(.horizontal, 16).padding(.bottom, 10)
-                .accessibilityIdentifier("douyin.mine.upload")
+                .modifier(DYMinePlaza(pick: $plazaPick, managing: $plazaMine) { managing = false; picked = [] })
             }
 
             HStack(spacing: 22) {
@@ -2757,7 +2787,9 @@ struct DYMineScreen: View {
                            removeTitle: kind == .later ? "移出稍后再看" : nil,
                            onRemove: kind == .later ? { a in Task { await removeLater(a, from: m) } } : nil,
                            onRefresh: { await pullRefresh(m) },
-                           selection: managing && kind.supportsBatch ? $picked : nil) { i in
+                           selection: managing && kind.supportsBatch ? $picked : nil,
+                           onPlaza: kind == .post ? { plazaPick = [$0] } : nil,
+                           shared: kind == .post ? DTVForward.shared.sharedWorks : []) { i in
                     open = DYListTarget(title: kind.title, items: m.items, start: i, model: m)
                 }
                 .id(kind)
@@ -2969,6 +3001,16 @@ struct DYMineScreen: View {
                     }
                 } label: { Label("可见范围", systemImage: "eye") }
                     .accessibilityIdentifier("douyin.mine.batch.visibility")
+                if kind == .post {
+                    Button("壁纸广场", systemImage: "photo.stack") {
+                        let open = m.items.filter { picked.contains($0.id) && $0.limited != true }
+                        if open.count < ids.count {
+                            DYActionHUD.show(open.isEmpty ? "未公开的作品不能发到壁纸广场" : "已跳过 \(ids.count - open.count) 个未公开的作品", icon: "lock.fill", duration: 2.5)
+                        }
+                        plazaPick = open
+                    }
+                        .accessibilityIdentifier("douyin.mine.batch.plaza")
+                }
                 Button("删除", systemImage: "trash", role: .destructive) { confirmBatch = .works(.delete, ids) }
                     .accessibilityIdentifier("douyin.mine.batch.delete")
             case .like:
@@ -3007,6 +3049,9 @@ struct DYMineScreen: View {
             switch r.result {
             case .ok:
                 let done = Set(b.ids).subtracting(r.failedIDs)
+                if case .works(let a, _) = b, a != .delete {
+                    for i in m.items.indices where done.contains(m.items[i].id) { m.items[i].limited = a != .makePublic }
+                }
                 if b.removesFromList { m.items.removeAll { done.contains($0.id) } }
                 if case .unlike = b {
                     for id in done { DYLikeSyncCenter.shared.record(id: id, item: nil, liked: false) }
@@ -3095,11 +3140,14 @@ private struct DYMineList: View {
     var onRemove: ((DYAweme) -> Void)? = nil
     var onRefresh: (() async -> Void)? = nil
     var selection: Binding<Set<String>>? = nil
+    var onPlaza: ((DYAweme) -> Void)? = nil
+    var shared: Set<String> = []
     let onOpen: (Int) -> Void
     var body: some View {
         DYGrid(items: model.items, hasMore: model.hasMore, loading: model.loading, error: model.error,
                onLoadMore: { Task { await model.loadMore() } }, onOpen: onOpen, showsPlayCount: showsPlayCount,
-               removeTitle: removeTitle, onRemove: onRemove, onRefresh: onRefresh, selection: selection)
+               removeTitle: removeTitle, onRemove: onRemove, onRefresh: onRefresh, selection: selection,
+               onPlaza: onPlaza, shared: shared)
     }
 }
 

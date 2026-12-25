@@ -2,7 +2,7 @@
 // 只走局域网。扫一次电视「控制中心 → 个性化」里的二维码就记住，不需要开 ADB。
 import Foundation
 
-struct DTVAerialLink: Equatable {
+struct DTVAerialLink: Hashable {
     var host: String
     var port: Int
     var token: String
@@ -23,10 +23,35 @@ struct DTVAerialLink: Equatable {
     }
 
     // 口令能改电视设置，存钥匙串
+    /// v1 是最近用的那台（老版本只有它），v2 是连过的全部电视，一行一个地址
     private static let key = "aerial.link.v1"
+    private static let listKey = "aerial.links.v2"
     static func load() -> DTVAerialLink? { DTVKeychain.get(key).flatMap { DTVAerialLink($0) } }
-    func save() { DTVKeychain.set(Self.key, base.absoluteString) }
-    static func forget() { DTVKeychain.delete(key) }
+    static func all() -> [DTVAerialLink] {
+        let list = (DTVKeychain.get(listKey) ?? "").split(separator: "\n").compactMap { DTVAerialLink(String($0)) }
+        guard let now = load(), !list.contains(now) else { return list }
+        return [now] + list
+    }
+    static func find(host: String) -> DTVAerialLink? { all().first { $0.host == host } }
+    /// 记住这台并设为最近用的。地址或口令相同的算同一台（电视换了 IP、重置过口令），替换旧的
+    func save() {
+        var list = Self.all()
+        let at = list.firstIndex { $0.host == host || $0.token == token } ?? list.count
+        list.removeAll { $0.host == host || $0.token == token }
+        list.insert(self, at: min(at, list.count))
+        Self.store(list)
+        DTVKeychain.set(Self.key, base.absoluteString)
+    }
+    static func forget(_ link: DTVAerialLink) {
+        let rest = all().filter { $0 != link }
+        store(rest)
+        guard load() == link else { return }
+        if let next = rest.first { DTVKeychain.set(key, next.base.absoluteString) } else { DTVKeychain.delete(key) }
+    }
+    private static func store(_ list: [DTVAerialLink]) { DTVKeychain.set(listKey, list.map(\.base.absoluteString).joined(separator: "\n")) }
+
+    /// 给人看的名字。两台电视可能同名，所以总带上 IP
+    var label: String { (DTVRecent.load().first { $0.host == host }?.name ?? "电视") + " · " + host }
 }
 
 struct DTVAerialState: Decodable {

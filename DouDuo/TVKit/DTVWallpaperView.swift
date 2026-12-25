@@ -5,7 +5,10 @@ import UniformTypeIdentifiers
 
 @MainActor @Observable
 final class DTVWallpaperModel {
-    var link = DTVAerialLink.load()
+    /// 从某台电视的页面进来时，只认这台；没连过就让用户扫它的码，不能拿别的电视顶上
+    let target: String?
+    var link: DTVAerialLink?
+    var links = DTVAerialLink.all()
     var state: DTVAerialState?
     var error: String?
     var note: String?
@@ -15,6 +18,19 @@ final class DTVWallpaperModel {
     /// 口令有没有交给电视上的抖多
     var handoff: String?
     var handing = false
+
+    init(host: String? = nil) {
+        target = host
+        link = host.map { DTVAerialLink.find(host: $0) } ?? DTVAerialLink.load()
+    }
+
+    /// 换一台电视：上一台的壁纸列表先清掉，免得看混
+    func pick(_ l: DTVAerialLink) async {
+        guard sending == nil, l != link else { return }
+        l.save(); links = DTVAerialLink.all()
+        link = l; state = nil; error = nil; note = nil; handoff = nil
+        await refresh()
+    }
 
     func handOver() async {
         guard DTVApp.wallpaperHandoff, let link, !handing else { return }
@@ -31,11 +47,13 @@ final class DTVWallpaperModel {
     var builtin: [DTVAerialState.Item] { state?.wallpapers.filter { !$0.id.hasPrefix("photo:") && !$0.id.hasPrefix("video:") } ?? [] }
 
     func connect(_ text: String) async {
+        guard sending == nil else { return }
         guard let l = DTVAerialLink(text) else { error = "这不是 Aerial 的地址，应类似 http://192.168.1.20:8790/abcd2345/"; return }
         loading = true; error = nil; defer { loading = false }
         do {
             state = try await DTVAerialClient(link: l).state()
-            l.save(); link = l
+            l.save(); link = l; links = DTVAerialLink.all(); note = nil; handoff = nil
+            if let target, target != l.host { error = "注意：刚扫到的是 \(l.host)，不是你选的 \(target)。接下来会传到 \(l.host)" }
         } catch { self.error = error.localizedDescription; return }
         await handOver()
     }
@@ -57,11 +75,19 @@ final class DTVWallpaperModel {
         await act { i.id.hasPrefix("video:") ? try await c.deleteVideo(i.id) : try await c.deletePhoto(i.id) }
     }
 
-    func forget() { DTVAerialLink.forget(); link = nil; state = nil; error = nil; note = nil; handoff = nil }
+    func forget() {
+        if let link { DTVAerialLink.forget(link) }
+        links = DTVAerialLink.all()
+        link = target == nil ? DTVAerialLink.load() : nil
+        state = nil; error = nil; note = nil; handoff = nil
+    }
 
     private func act(_ job: () async throws -> DTVAerialState) async {
         error = nil
-        do { state = try await job() } catch is CancellationError {} catch { self.error = error.localizedDescription }
+        let asked = link
+        // 等结果的时候换了电视：这份结果作废
+        do { let s = try await job(); if link == asked { state = s } }
+        catch is CancellationError {} catch { if link == asked { self.error = error.localizedDescription } }
     }
 
     func send(_ items: [PhotosPickerItem], use: Bool) async {
@@ -95,7 +121,7 @@ final class DTVWallpaperModel {
                 if (error as? DTVAerialError) != .refused { break }     // 连接 / 空间问题，后面的也传不了
             }
         }
-        if ok > 0 { note = "已传到电视 \(ok) 个" }
+        if ok > 0 { note = "已传到 \(link.label)，共 \(ok) 个" }
     }
 
     /// 粘贴的抖音链接：取无水印视频 / 图片，直接传到电视。图文最多 10 张，第一张设为当前壁纸
@@ -134,7 +160,7 @@ final class DTVWallpaperModel {
                 }
             }
         } catch is CancellationError {} catch { self.error = "没传成功：" + error.localizedDescription }
-        if ok > 0 { note = "已传到电视 \(ok) 个" }
+        if ok > 0 { note = "已传到 \(link.label)，共 \(ok) 个" }
         return ok > 0
     }
     private static let toTV = "正在传到电视…"
@@ -157,18 +183,25 @@ final class DTVWallpaperModel {
 struct DTVWallpaperView: View {
     /// 从「扫一扫」进来时带着扫到的地址
     var initialLink: String? = nil
-    @State private var model = DTVWallpaperModel()
+    @State private var model: DTVWallpaperModel
     @State private var scanning = false
     @State private var manual = ""
+    @State private var typing = false
     @State private var picks: [PhotosPickerItem] = []
     @AppStorage(DTVApp.key("tv.wallpaper.use")) private var useNow = true
     @AppStorage(DTVApp.key("tv.wallpaper.whole")) private var whole = true
     @State private var removing: DTVAerialState.Item?
     @State private var started = false
 
+    /// host：从某台电视的页面进来，只看这一台
+    init(initialLink: String? = nil, host: String? = nil) {
+        self.initialLink = initialLink
+        _model = State(initialValue: DTVWallpaperModel(host: host))
+    }
+
     var body: some View {
         List {
-            if model.link == nil { connectSections } else { sendSection; listSections }
+            if model.link == nil { connectSections } else { tvSection; sendSection; listSections }
         }
         .scrollContentBackground(.hidden)
         .background(DTVTheme.groupedBackground)
@@ -188,13 +221,48 @@ struct DTVWallpaperView: View {
         .sheet(isPresented: $scanning) {
             DTVQRScanner { text in scanning = false; Task { await model.connect(text) } }.ignoresSafeArea()
         }
+        .alert("电视地址", isPresented: $typing) {
+            TextField("http://192.168.1.20:8790/…", text: $manual).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("取消", role: .cancel) {}
+            Button("连接") { let t = manual; Task { await model.connect(t) } }
+        } message: { Text("照电视「控制中心 → 个性化」里显示的地址填。") }
         .confirmationDialog("从电视上删除「\(removing?.title ?? "")」？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
             Button("删除", role: .destructive) { if let r = removing { removing = nil; Task { await model.delete(r) } } }
             Button("取消", role: .cancel) { removing = nil }
         }
     }
 
+    /// 传到哪台电视：放最上面，传之前就能看见
+    private var tvSection: some View {
+        Section {
+            ForEach(model.target == nil ? model.links : model.links.filter { $0 == model.link }, id: \.self) { l in
+                Button { Task { await model.pick(l) } } label: {
+                    HStack {
+                        Label(l.label, systemImage: "tv").foregroundStyle(DTVTheme.textPrimary)
+                        Spacer()
+                        if l == model.link { Image(systemName: "checkmark").foregroundStyle(DTVTheme.accent).accessibilityLabel("已选中") }
+                    }
+                }
+                .accessibilityIdentifier("dtv.wall.tv.\(l.host)")
+            }
+            if model.target == nil {
+                Menu {
+                    Button("扫电视上的二维码", systemImage: "qrcode.viewfinder") { scanning = true }
+                    Button("手动输入地址", systemImage: "keyboard") { manual = ""; typing = true }
+                } label: {
+                    // 撑满整行：不然只有文字那一截能点
+                    Label("连接另一台电视", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }
+                    .accessibilityIdentifier("dtv.wall.addtv")
+            }
+        } header: { Text("传到哪台电视") }
+        .disabled(model.sending != nil)
+    }
+
     @ViewBuilder private var connectSections: some View {
+        if let t = model.target {
+            Section { Text("\(t) 这台电视还没连接。请扫这台电视上的二维码。").font(.subheadline).accessibilityIdentifier("dtv.wall.unlinked") }
+        }
         Section {
             Button { scanning = true } label: {
                 DTVSettingRow(icon: "qrcode.viewfinder", tint: DTVTheme.settingBlue, title: "扫电视上的二维码", subtitle: "电视：Aerial 控制中心 → 个性化") { EmptyView() }
@@ -247,7 +315,6 @@ struct DTVWallpaperView: View {
         } } }
         if !model.builtin.isEmpty { Section("Aerial 自带") { ForEach(model.builtin) { row($0) } } }
         Section {
-            if let h = model.link?.host { LabeledContent("已连接", value: h) }
             if DTVApp.wallpaperHandoff, let t = model.link?.token {
                 LabeledContent("8 位口令") { Text(t).monospaced().textSelection(.enabled) }.accessibilityIdentifier("dtv.wall.code")
             }
@@ -256,7 +323,7 @@ struct DTVWallpaperView: View {
                     .disabled(model.handing).accessibilityIdentifier("dtv.wall.handoff")
             }
             if let h = model.handoff { Text(h).font(.footnote).foregroundStyle(DTVTheme.textSecondary).accessibilityIdentifier("dtv.wall.handoff.note") }
-            Button("重新扫码") { scanning = true }
+            Button("重新扫码") { scanning = true }.disabled(model.sending != nil)
             Button("断开这台电视", role: .destructive) { model.forget() }.disabled(model.sending != nil)
         }
     }
@@ -264,7 +331,7 @@ struct DTVWallpaperView: View {
     private func row(_ i: DTVAerialState.Item) -> some View {
         Button { Task { await model.use(i) } } label: {
             HStack(spacing: 12) {
-                if let link = model.link { DTVAerialThumb(link: link, id: i.id) }
+                if let link = model.link { DTVAerialThumb(link: link, id: i.id).id(link) }
                 Text(i.title).foregroundStyle(DTVTheme.textPrimary).lineLimit(2)
                 Spacer()
                 if i.id == model.state?.selected { Image(systemName: "checkmark").foregroundStyle(DTVTheme.accent).accessibilityLabel("正在使用") }

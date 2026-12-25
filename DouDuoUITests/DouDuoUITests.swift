@@ -504,7 +504,78 @@ final class DouDuoUITests: XCTestCase {
         app.buttons["douyin.messages.back"].firstMatch.tap()
     }
 
-    /// TikTok 概念版：转发面板贴底铺宽；连接过电视才有两个电视入口
+    /// 「我的」：长按和多选都能发到壁纸广场，发之前先确认署名；只看到确认框，不真发
+    func testMinePlaza() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["DOUDUO_CHROME_MODE": "classic", "DOUDUO_GRID_FIXTURE": "1", "DOUDUO_SELF_FIXTURE": "1", "DOUDUO_OPEN": "mine",
+                                 "DTV_PLAZA_SIGN": "测试昵称", "DTV_PLAZA_BASE": "http://127.0.0.1:9"]
+        app.launchArguments = ["-douyin_muted_v1", "YES", "-douyin_autoplay_v1", "NO"]
+        addTeardownBlock { app.terminate() }
+        app.launch()
+        let cell = app.buttons["douyin.grid.item.hashtag-travel"].firstMatch
+        XCTAssertTrue(cell.waitForExistence(timeout: 20))
+        attach(app, "mine-plaza-page")
+        func confirm(_ name: String) {
+            XCTAssertTrue(app.alerts.buttons["用抖音名「测试昵称」发布"].waitForExistence(timeout: 5), name)
+            XCTAssertTrue(app.alerts.buttons["匿名发布"].exists, name)
+            attach(app, name)
+            app.alerts.buttons["取消"].tap()
+        }
+        cell.press(forDuration: 1.2)
+        let item = app.buttons["发到壁纸广场"].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "长按没有分享项")
+        item.tap()
+        confirm("mine-plaza-confirm")
+        XCTAssertTrue(app.alerts.firstMatch.waitForNonExistence(timeout: 5))
+        app.buttons["douyin.mine.batch"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["douyin.mine.batch.done"].firstMatch.waitForExistence(timeout: 5), "没进管理")
+        let friends = app.buttons["douyin.grid.item.hashtag-cat"].firstMatch
+        friends.tap()
+        app.buttons["douyin.mine.batch.plaza"].firstMatch.tap()
+        XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 2), "未公开的作品不能发")
+        cell.tap()
+        attach(app, "mine-plaza-batch")
+        app.buttons["douyin.mine.batch.plaza"].firstMatch.tap()
+        confirm("mine-plaza-batch-confirm")
+        XCTAssertTrue(app.alerts.firstMatch.waitForNonExistence(timeout: 5))
+        app.buttons["douyin.mine.batch.done"].firstMatch.tap()
+        app.buttons["douyin.mine.secret"].firstMatch.tap()
+        app.buttons["douyin.mine.batch"].firstMatch.tap()
+        XCTAssertFalse(app.buttons["douyin.mine.batch.plaza"].exists, "私密作品不能发")
+        app.buttons["douyin.mine.batch.done"].firstMatch.tap()
+        app.buttons["douyin.mine.plaza"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["我上传的"].waitForExistence(timeout: 5))
+    }
+
+    /// 作者没开放下载：「发到壁纸广场」变灰，点了只提示，不弹发布确认
+    func testSharePlazaClosed() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["DOUDUO_SHARE_LAYOUT": "1", "DOUDUO_FORWARD_LAYOUT_FIXTURE": "1", "DOUDUO_MESSAGE_FIXTURE": "1",
+                                 "DOUDUO_CHROME_MODE": "conceptTikTok", "DOUDUO_TV_FIXTURE": "0", "DOUDUO_SHARE_CLOSED": "1"]
+        app.launchArguments += ["-douyin_muted_v1", "YES", "-douyin_autoplay_v1", "NO"]
+        app.launch()
+        XCTAssertTrue(app.buttons["douyin.share"].waitForExistence(timeout: 15))
+        app.buttons["douyin.share"].tap()
+        let plaza = app.buttons["douyin.forward.action.tvplaza"]
+        XCTAssertTrue(plaza.waitForExistence(timeout: 10))
+        XCTAssertTrue(plaza.label.contains("作者没开放下载"), plaza.label)
+        sleep(1)
+        attach(app, "share-plaza-closed")
+        plaza.tap()
+        print("TIPTAP", Date().timeIntervalSince1970)
+        let tip = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '作者没有开放下载'")).firstMatch
+        XCTAssertTrue(tip.waitForExistence(timeout: 3), "没有提示原因")
+        for n in 0..<4 {   // 直接截整块屏幕，提示在单独的窗口里
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = "share-plaza-closed-tip\(n)"; shot.lifetime = .keepAlways; add(shot)
+            print("TIPSHOT", n, Date().timeIntervalSince1970)
+            usleep(200_000)
+        }
+        XCTAssertFalse(app.alerts.buttons["匿名发布"].exists, "没开放下载还能发布")
+    }
+
+    /// TikTok 概念版：转发面板贴底铺宽；「设为电视壁纸」连接过电视才有，「发到壁纸广场」谁都有
     func testShareTikTokPanel() throws {
         continueAfterFailure = false
         for tv in [true, false] {
@@ -529,8 +600,8 @@ final class DouDuoUITests: XCTestCase {
             }
             let wall = app.buttons["douyin.forward.action.tvwallpaper"], plaza = app.buttons["douyin.forward.action.tvplaza"]
             XCTAssertEqual(wall.exists, tv)
-            XCTAssertEqual(plaza.exists, tv)
-            if tv {
+            XCTAssertTrue(plaza.exists, "壁纸广场不该要求连过电视")
+            do {
                 plaza.tap()
                 let cancel = app.alerts.buttons["取消"]
                 XCTAssertTrue(cancel.waitForExistence(timeout: 5), "发到广场前要先确认")

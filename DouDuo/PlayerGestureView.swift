@@ -9,7 +9,8 @@ import UIKit
 // 起手那一帧定轴，整段锁死，中途不改（=你说的"一发力就定方向"）。
 struct PlayerGestureView: UIViewRepresentable {
     var onSingleTap: () -> Void
-    var onDoubleTap: (CGFloat, CGFloat) -> Void          // (触点x, 宽度)
+    /// 双击点赞；爱心由本视图在触点画出来。为空时不冒爱心
+    var onDoubleTap: (() -> Void)?
     var onLongPress: (Bool) -> Void                       // pressing
     /// 小红书同款：长按 2 倍速后手指下滑一段 → 锁定 2 倍速（松手也不恢复）
     var onLongPressLock: () -> Void = {}
@@ -50,11 +51,19 @@ struct PlayerGestureView: UIViewRepresentable {
         let single = UITapGestureRecognizer(target: c, action: #selector(Coordinator.handleSingle(_:)))
         single.numberOfTapsRequired = 1
         single.delegate = c
+        c.single = single
 
         let double = UITapGestureRecognizer(target: c, action: #selector(Coordinator.handleDouble(_:)))
         double.numberOfTapsRequired = 2
         double.delegate = c
+        c.double = double
         single.require(toFail: double)
+
+        // 点赞后接着连点：每点一下立刻冒一颗，不等双击判定，也不会误触暂停
+        let chain = UITapGestureRecognizer(target: c, action: #selector(Coordinator.handleChain(_:)))
+        chain.delegate = c
+        c.chain = chain
+        v.addGestureRecognizer(chain)
 
         let long = UILongPressGestureRecognizer(target: c, action: #selector(Coordinator.handleLong(_:)))
         long.minimumPressDuration = DYBoostTiming.holdSeconds
@@ -99,6 +108,10 @@ struct PlayerGestureView: UIViewRepresentable {
         weak var edge: UIScreenEdgePanGestureRecognizer?
         weak var long: UILongPressGestureRecognizer?
         weak var pinch: UIPinchGestureRecognizer?
+        weak var single: UITapGestureRecognizer?
+        weak var double: UITapGestureRecognizer?
+        weak var chain: UITapGestureRecognizer?
+        private var lastLike = Date.distantPast
         private var pressStartY: CGFloat = 0
         private var pressLocked = false
         private var pressOpensMenu = false
@@ -119,8 +132,24 @@ struct PlayerGestureView: UIViewRepresentable {
         }
 
         @objc func handleDouble(_ g: UITapGestureRecognizer) {
-            guard let v = view else { return }
-            parent.onDoubleTap(g.location(in: v).x, v.bounds.width)
+            like(g)
+        }
+
+        @objc func handleChain(_ g: UITapGestureRecognizer) { like(g) }
+
+        private func like(_ g: UITapGestureRecognizer) {
+            guard let v = view, let onDoubleTap = parent.onDoubleTap else { return }
+            lastLike = Date()
+            DYLikeBurst.pop(in: v, at: g.location(in: v))
+            onDoubleTap()
+        }
+
+        /// 连点期间单指点击只归 chain，平时只归单击 / 双击；不影响其它手势识别器
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            let chaining = (parent.onDoubleTap != nil) && Date().timeIntervalSince(lastLike) < DYLikeBurst.chain
+            if g === single || g === double { return !chaining }
+            if g === chain { return chaining }
+            return true
         }
 
         @objc func handleLong(_ g: UILongPressGestureRecognizer) {
@@ -128,6 +157,8 @@ struct PlayerGestureView: UIViewRepresentable {
             case .began:
                 // Only a recognized hold may turn into the lock/unlock drag.
                 longActive = true
+                // 刚双击连赞完紧接着长按 2×：瞬时取消当次挂起的 chain 识别，防松手误冒爱心
+                if let chain, chain.isEnabled { chain.isEnabled = false; chain.isEnabled = true }
                 g.allowableMovement = .greatestFiniteMagnitude
                 pressStartY = g.location(in: view).y; pressLocked = false
                 // 长按期间下滑不能触发外层切视频：先把外层 ScrollView 的滑动关掉，松手再恢复

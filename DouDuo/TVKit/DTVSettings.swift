@@ -23,7 +23,7 @@ struct DTVSettingsList: View {
                 }
                 .accessibilityIdentifier("settings.tvWallpaper")
                 NavigationLink { DTVPlazaView() } label: {
-                    DTVSettingRow(icon: "photo.stack", tint: DTVTheme.settingBlue, title: "壁纸广场", subtitle: "大家分享的电视壁纸，点一下传到电视") { EmptyView() }
+                    DTVSettingRow(icon: "photo.stack", tint: DTVTheme.settingBlue, title: "壁纸广场", subtitle: "大家分享的壁纸，能存到手机，也能传到电视") { EmptyView() }
                 }
                 .accessibilityIdentifier("settings.tvPlaza")
             }

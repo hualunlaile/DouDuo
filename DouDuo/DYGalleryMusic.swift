@@ -141,12 +141,19 @@ struct DYImageGallery: View {
     var hidesIndex = false
     /// 双击点赞
     var onDoubleTap: (() -> Void)? = nil
+    @State private var burst = DYLikeBurstCanvas()
 
     @Environment(\.ddCoverLevel) private var coverLevel
     @StateObject private var audio = DYGalleryAudio()
     @State private var playbackID = UUID()
     @State private var prefetchTask: Task<Void, Never>?
     @State private var page = 0
+
+    private func like(at point: CGPoint) {
+        guard let onDoubleTap else { return }
+        burst.pop(at: point)
+        onDoubleTap()
+    }
 
     private func liveURL(at index: Int) -> URL? {
         guard liveVideos.indices.contains(index), !liveVideos[index].isEmpty else { return nil }
@@ -205,10 +212,13 @@ struct DYImageGallery: View {
             }
         }
         // simultaneous：不抢 TabView 左右翻图的滑动；双击点赞优先，单击暂停/继续音乐
-        .simultaneousGesture(TapGesture(count: 2).exclusively(before: TapGesture(count: 1)).onEnded { value in
+        .overlay { DYLikeBurstSurface(canvas: burst).allowsHitTesting(false) }
+        .simultaneousGesture(SpatialTapGesture(count: 2).exclusively(before: SpatialTapGesture(count: 1)).onEnded { value in
             switch value {
-            case .first: onDoubleTap?()
-            case .second: audio.togglePause()
+            case .first(let tap): like(at: tap.location)
+            case .second(let tap):
+                // 点赞后接着连点继续冒爱心，不当成暂停
+                if burst.chaining { like(at: tap.location) } else { audio.togglePause() }
             }
         })
         .accessibilityIdentifier("douyin.gallery")

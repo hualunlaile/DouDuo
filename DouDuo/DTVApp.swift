@@ -24,6 +24,8 @@ enum DTVApp {
     static let scanHint: String? = nil
     /// 电视端能直接收下 Aerial 口令
     static let wallpaperHandoff = true
+    /// 能不能在 App 里直接打开抖音作品
+    static let playsDouyin = true
 
     static let accountFrom = "douyin"
     static let accountName = "抖音"
@@ -73,6 +75,35 @@ struct DTVNowCard: View {
 struct DTVActionsHost: ViewModifier {
     let actions: DTVActions
     func body(content: Content) -> some View { content.modifier(DYTVForwardPresentation(forwarder: actions)) }
+}
+
+/// 壁纸广场「在抖多里看原视频」：取到作品后全屏播放，点头像能进作者主页
+struct DTVWorkHost: ViewModifier {
+    @Binding var id: String?
+    @State private var item: DYAweme?
+    @State private var error: String?
+
+    func body(content: Content) -> some View {
+        content
+            .overlay { if id != nil, item == nil, error == nil { ProgressView().controlSize(.large).padding(24).background(.regularMaterial, in: .rect(cornerRadius: 16)) } }
+            .task(id: id) {
+                guard let id else { return }
+                do {
+                    guard let bridge = DouyinBridge.primary else { throw DYError.bad("抖音还没准备好，回首页等视频出来再试") }
+                    let got = try await bridge.awemeDetail(id)
+                    if !Task.isCancelled { item = got }
+                } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            }
+            .fullScreenCover(item: $item, onDismiss: { id = nil }) { i in
+                if let bridge = DouyinBridge.primary {
+                    DYListPlayer(bridge: bridge, title: i.desc.isEmpty ? "视频" : i.desc, items: [i], start: 0,
+                                 onAuthor: { _ in }, hardStopOnDismiss: true, presentsAuthor: true)
+                }
+            }
+            .alert("打不开原作品", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil; id = nil } })) {
+                Button("好") {}
+            } message: { Text((error ?? "") + "\n可以先复制链接，到抖音里打开。") }
+    }
 }
 
 /// 扫到的内容都当遥控地址
@@ -187,6 +218,17 @@ struct DYTVForwardPresentation: ViewModifier {
 extension Notification.Name {
     static let dyOpenTVNow = Notification.Name("douduo.openTVNow")
     static let dyOpenPlaza = Notification.Name("douduo.openPlaza")
+}
+
+/// 连过电视没有：「更多」里的「电视」只在连过之后出现。读钥匙串不便宜，只在可能变化时重查
+@MainActor @Observable
+final class DYTVKnown {
+    static let shared = DYTVKnown()
+    private(set) var on = DTVForward.everConnected()
+    func refresh() {
+        let now = DTVForward.everConnected()
+        if now != on { on = now }
+    }
 }
 
 /// 首页「更多」里的「电视」：弹出「电视遥控器」，打开期间手机上的视频先停

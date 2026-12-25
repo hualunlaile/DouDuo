@@ -73,7 +73,8 @@ enum DYConceptNavSlots {
 
     struct Option: Identifiable { let id: String; let title: String; let icon: String }
     /// 设置页里可选的全部图标（与首页「更多」面板的格子一一对应）
-    static let options: [Option] = [
+    @MainActor static var options: [Option] { DYTVKnown.shared.on ? all : all.filter { $0.id != "douyin.tvnow" } }
+    private static let all: [Option] = [
         Option(id: "live", title: "直播", icon: "dot.radiowaves.left.and.right"),
         Option(id: "messages", title: "信息", icon: "bubble.left.and.bubble.right"),
         Option(id: "mine", title: "我的", icon: "person.crop.circle"),
@@ -94,13 +95,13 @@ enum DYConceptNavSlots {
     ]
 
     /// 存的是逗号分隔的三个 id；坏值 / 不认识的 id 回到该格默认
-    static func decode(_ raw: String) -> [String] {
+    @MainActor static func decode(_ raw: String) -> [String] {
         let known = Set(options.map(\.id))
         let parts = raw.split(separator: ",").map(String.init)
         return defaults.indices.map { i in i < parts.count && known.contains(parts[i]) ? parts[i] : defaults[i] }
     }
     static func encode(_ slots: [String]) -> String { slots.joined(separator: ",") }
-    static func option(_ id: String) -> Option? { options.first { $0.id == id } }
+    @MainActor static func option(_ id: String) -> Option? { options.first { $0.id == id } }
 }
 
 /// 设置 → 导航胶囊图标：给三格各挑一个

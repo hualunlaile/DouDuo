@@ -51,6 +51,7 @@ final class AVAudioSession {
 enum DYLaunchMute { static var sessionOptions: AVAudioSession.CategoryOptions { [] } }
 @MainActor enum DDAudioKeepAlive { static func release() {}; static func start() {} }
 enum DDAudioSessionGuard { static func allowDeactivate(_ body: () -> Void) { body() } }
+@MainActor final class DYTVKnown { static let shared = DYTVKnown(); func refresh() {} }
 @MainActor final class DDAudioEngineHub {
     static let shared = DDAudioEngineHub()
     private(set) var pauses = 0

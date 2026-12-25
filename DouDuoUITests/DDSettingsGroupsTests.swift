@@ -44,6 +44,26 @@ final class DDSettingsGroupsTests: XCTestCase {
         app.terminate()
     }
 
+    /// 概念模式：「电视」只在连过电视后出现，「壁纸广场」一直都在。要 iOS 27.1 以上，低版本没有概念界面
+    private func tvInMore(_ mode: String, tv: Bool) {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["DOUDUO_CHROME_MODE": mode, "DOUDUO_TV_FIXTURE": tv ? "1" : "0"]
+        app.launchArguments = ["-douyin_muted_v1", "YES", "-douyin_autoplay_v1", "NO"]
+        app.launch()
+        defer { app.terminate() }
+        let more = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["douyin.more", "douyin.concept.more"])).firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 30), "\(mode) 没有更多按钮")
+        more.tap()
+        XCTAssertTrue(app.buttons["douyin.plaza"].firstMatch.waitForExistence(timeout: 8), "\(mode) tv=\(tv) 没有壁纸广场")
+        XCTAssertEqual(app.buttons["douyin.tvnow"].firstMatch.exists, tv, "\(mode) tv=\(tv)")
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "more-\(mode)-\(tv)"; shot.lifetime = .keepAlways; add(shot)
+    }
+    func testTVInMoreConcept() throws {
+        guard #available(iOS 27.1, *) else { throw XCTSkip("概念界面要 iOS 27.1") }
+        tvInMore("conceptRail", tv: false); tvInMore("conceptRail", tv: true)
+    }
+
     func testPlazaFromMoreClassic() { plazaFromMore("duoClassic") }
     func testPlazaFromMoreConcept() { plazaFromMore("conceptRail") }
 

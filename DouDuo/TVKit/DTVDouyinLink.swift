@@ -14,6 +14,9 @@ enum DTVDouyinLink {
         let images: [URL]
         var cover: URL? = nil
         var size: CGSize = .zero
+        /// 原作者昵称、头像；抖音没给就是空
+        var author = ""
+        var avatar: URL? = nil
     }
 
     private static let agent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
@@ -55,15 +58,19 @@ enum DTVDouyinLink {
 
     // MARK: 取作品
 
-    static func work(from text: String) async throws -> Work {
+    /// 从口令或链接里认出作品编号；短链要先跳转一次
+    static func id(from text: String) async throws -> String {
         guard let t = target(in: text) else { throw Failure(errorDescription: "剪贴板里没有抖音作品链接，先在抖音或抖多里点「复制链接」") }
-        let id: String
         switch t {
-        case .work(let v): id = v
+        case .work(let v): return v
         case .short(let u):
             guard let end = try await get(u).1.url, let v = workID(end) else { throw Failure(errorDescription: "这个链接不是视频或图文作品，可能是主页或直播") }
-            id = v
+            return v
         }
+    }
+
+    static func work(from text: String) async throws -> Work {
+        let id = try await id(from: text)
         let (d, _) = try await get(URL(string: "https://www.iesdouyin.com/share/video/\(id)/")!)
         return try parse(String(decoding: d, as: UTF8.self))
     }
@@ -94,12 +101,15 @@ enum DTVDouyinLink {
         }
         func size(_ x: [String: Any]?) -> CGSize { CGSize(width: (x?["width"] as? NSNumber)?.doubleValue ?? 0, height: (x?["height"] as? NSNumber)?.doubleValue ?? 0) }
         let clip = item["video"] as? [String: Any]
+        let who = item["author"] as? [String: Any]
+        let author = (who?["nickname"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let avatar = ((who?["avatar_thumb"] as? [String: Any])?["url_list"] as? [String] ?? []).lazy.compactMap(URL.init(string:)).first { $0.scheme == "https" }
         let cover = ((clip?["cover"] as? [String: Any])?["url_list"] as? [String] ?? []).lazy.compactMap(URL.init(string:)).first { $0.scheme == "https" }
-        if !images.isEmpty { return Work(title: title, video: nil, images: images, cover: cover ?? images.first, size: size((item["images"] as? [[String: Any]])?.first)) }
+        if !images.isEmpty { return Work(title: title, video: nil, images: images, cover: cover ?? images.first, size: size((item["images"] as? [[String: Any]])?.first), author: author, avatar: avatar) }
         guard let uri = ((item["video"] as? [String: Any])?["play_addr"] as? [String: Any])?["uri"] as? String, !uri.isEmpty, !uri.contains("/") else { throw changed }
         var c = URLComponents(string: "https://aweme.snssdk.com/aweme/v1/play/")!
         c.queryItems = [.init(name: "video_id", value: uri), .init(name: "ratio", value: "1080p"), .init(name: "line", value: "0")]
-        return Work(title: title, video: c.url, images: [], cover: cover, size: size(clip))
+        return Work(title: title, video: c.url, images: [], cover: cover, size: size(clip), author: author, avatar: avatar)
     }
 
     /// 下到临时文件；用完由调用方删
@@ -144,7 +154,7 @@ enum DTVDouyinLink {
 
     /// 竖屏视频转成 1920×1080；本来就是横屏的返回 nil，直接用原文件
     static func widenVideo(_ src: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> URL? {
-        let bad = Failure(errorDescription: "视频处理失败，可以关掉「抖音竖屏作品完整显示」再试")
+        let bad = Failure(errorDescription: "视频处理失败，可以关掉「竖屏作品完整显示」再试")
         let asset = AVURLAsset(url: src)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw bad }
         let (size, turn) = try await track.load(.naturalSize, .preferredTransform)
@@ -173,7 +183,12 @@ enum DTVDouyinLink {
 /// 广场里只存了链接的作品：标题和封面由本机找抖音取，取到的记在缓存目录里
 actor DTVDouyinCovers {
     static let shared = DTVDouyinCovers()
-    struct Meta: Codable, Sendable { let title: String; let cover: URL? }
+    struct Meta: Codable, Sendable {
+        let title: String
+        let cover: URL?
+        /// nil = 老版本存的，没记作者，要重新取
+        var author: String?
+    }
 
     private let file = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("dtv-plaza-covers.json")
     private var known: [String: Meta]
@@ -184,7 +199,7 @@ actor DTVDouyinCovers {
 
     /// fresh：封面地址会过期，图片加载不出来时重新取一次
     func meta(_ link: String, fresh: Bool = false) async -> Meta? {
-        if !fresh, let m = known[link] { return m }
+        if !fresh, let m = known[link], m.author != nil { return m }
         if let t = running[link] { return await t.value }
         let t = Task { await fetch(link) }
         running[link] = t
@@ -195,7 +210,7 @@ actor DTVDouyinCovers {
             known[link] = m
             try? JSONEncoder().encode(known).write(to: file, options: .atomic)
         }
-        return m
+        return m ?? known[link]
     }
 
     func image(_ link: String) async -> UIImage? {
@@ -211,7 +226,7 @@ actor DTVDouyinCovers {
         defer { active -= 1 }
         for i in 0..<2 {
             if i > 0 { try? await Task.sleep(for: .seconds(1)) }
-            if let w = try? await DTVDouyinLink.work(from: link) { return Meta(title: w.title, cover: w.cover) }
+            if let w = try? await DTVDouyinLink.work(from: link) { return Meta(title: w.title, cover: w.cover, author: w.author) }
         }
         return nil
     }

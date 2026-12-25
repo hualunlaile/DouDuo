@@ -22,6 +22,7 @@ final class AVAudioSession { static func sharedInstance() -> AVAudioSession { .i
 enum DYLaunchMute { static var sessionOptions: AVAudioSession.CategoryOptions { [] } }
 @MainActor enum DDAudioKeepAlive { static func release() {}; static func start() {} }
 enum DDAudioSessionGuard { static func allowDeactivate(_ body: () -> Void) { body() } }
+@MainActor final class DYTVKnown { static let shared = DYTVKnown(); func refresh() {} }
 @MainActor final class DDAudioEngineHub { static let shared = DDAudioEngineHub(); func pauseAll() {} }
 enum DYLiveSceneCommand { case none, pause, resume }
 struct DYImageXUploadResult: Equatable {}

@@ -1,4 +1,4 @@
-// 「壁纸广场」接口：oneduo.app/api/tvwall。上传的横屏图片 / 视频先审核再公开；抖音链接免审，服务器只存链接，标题和封面由看的人的手机找抖音取。
+// 「壁纸广场」接口：oneduo.app/api/tvwall。上传的图片 / 视频先审核再公开；抖音链接免审，服务器只存链接，标题和封面由看的人的手机找抖音取。
 import AVFoundation
 import Photos
 import UIKit
@@ -18,6 +18,9 @@ struct DTVPlazaItem: Decodable, Identifiable, Equatable, Sendable {
     let thumb: String
     /// 抖音作品链接；空 = 用户自己上传的
     var link: String?
+    /// 横竖分类 wide / tall；空 = 不知道。旧服务器不给，用尺寸算
+    var shape: String?
+    var form: String { if let shape, !shape.isEmpty { return shape }; return w > 0 && h > 0 ? (h > w ? "tall" : "wide") : "" }
     /// 只有「我上传的」才有
     var status: String?
     var reason: String?
@@ -111,9 +114,9 @@ enum DTVPlaza {
         return try parse(d, r)
     }
 
-    static func list(sort: String, kind: String, page: Int) async throws -> Page {
-        let r = try await call("list?sort=\(sort)&kind=\(kind)&page=\(page)")
-        return Page(items: r.items ?? [], more: r.more ?? false)
+    static func list(sort: String, kind: String, shape: String, page: Int) async throws -> Page {
+        let r = try await call("list?sort=\(sort)&kind=\(kind)&shape=\(shape)&page=\(page)")
+        return Page(items: (r.items ?? []).filter { shape.isEmpty || $0.form == shape }, more: r.more ?? false)
     }
     static func mine() async throws -> [DTVPlazaItem] { try await call("mine").items ?? [] }
     static func remove(_ id: String) async throws { _ = try await call("remove/\(id)", "POST") }
@@ -134,11 +137,19 @@ enum DTVPlaza {
     /// 服务器没从抖音读到作品时的提示（oneduo-site 的 lib/douyin.js）
     private static let emptyPage = "抖音没有返回作品内容"
 
-    /// 分享抖音链接：免审，直接公开。existed = 广场里已经有这个作品
-    static func share(_ text: String, video: Bool, author: DTVPlazaAuthor?) async throws -> (item: DTVPlazaItem, existed: Bool) {
+    /// 分享抖音链接：作者开放下载的才能分享，免审，直接公开。existed = 广场里已经有这个作品
+    /// own：登录的就是作者本人，不看有没有开放下载
+    /// size：作品尺寸，用来分横竖；不知道就现读一次，读不到也照样发
+    static func share(_ text: String, video: Bool, author: DTVPlazaAuthor?, own: Bool = false, size: CGSize = .zero) async throws -> (item: DTVPlazaItem, existed: Bool) {
+        let work = try await DTVDouyinLink.id(from: text)
+        if !own { try await DTVDouyinPermit.require(work) }
         var q = request("share", "POST")
         q.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var body = ["text": String(text.prefix(2000)), "kind": video ? "video" : "photo"]
+        // 只发查过的那个编号；allow_download 告诉服务器这一版查过了，不带的旧版会被拒
+        var body = ["text": "https://www.douyin.com/video/\(work)", "kind": video ? "video" : "photo", own ? "own" : "allow_download": "1"]
+        var s = size
+        if s.width <= 0 || s.height <= 0 { s = (try? await DTVDouyinLink.work(from: text))?.size ?? .zero }
+        if s.width > 0, s.height > 0 { body["shape"] = s.height > s.width ? "tall" : "wide" }
         if let a = author { body["author"] = a.name; body["author_from"] = a.from; body["avatar"] = a.avatar?.base64EncodedString() }
         q.httpBody = try JSONEncoder().encode(body)
         // 抖音时不时给服务器回一个空页面，隔一会儿再问就有；这时还没写入，也不占每天的次数
@@ -214,7 +225,8 @@ enum DTVPlaza {
     }
 
     static func checkShape(_ w: CGFloat, _ h: CGFloat) throws {
-        guard w >= 1280, h >= 540, w / h >= 1.32, w / h <= 3.6 else { throw Failure(errorDescription: "只收横屏壁纸，宽度至少 1280，这个是 \(Int(w))×\(Int(h))") }
+        let a = max(w, h), b = min(w, h)
+        guard a >= 1280, b >= 540, a <= 8192, a / b <= 3.6 else { throw Failure(errorDescription: "尺寸不合适：长边至少 1280，短边至少 540，也不能太细长，这个是 \(Int(w))×\(Int(h))") }
     }
 
     /// 图片：重新编码成 JPEG，拍摄地点等信息不会带上
@@ -352,7 +364,7 @@ enum DTVPlaza {
     }
 
     private static func thumb(_ img: UIImage) -> Data? {
-        let k = min(1, 640 / max(img.size.width, 1))
+        let k = min(1, 640 / max(img.size.width, 1), 960 / max(img.size.height, 1))     // 竖图也限高，不然封面超过服务器上限
         let s = CGSize(width: (img.size.width * k).rounded(), height: (img.size.height * k).rounded())
         let f = UIGraphicsImageRendererFormat(); f.scale = 1; f.opaque = true
         return UIGraphicsImageRenderer(size: s, format: f).image { _ in img.draw(in: CGRect(origin: .zero, size: s)) }.jpegData(compressionQuality: 0.8)

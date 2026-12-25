@@ -46,7 +46,7 @@ proj = (root.parent / "project.yml").read_text()
 m_ver = re.search(r'MARKETING_VERSION:\s*(\d+)\.(\d+)\.(\d+)', proj)
 m_bld = re.search(r'CURRENT_PROJECT_VERSION:\s*"?(\d+)"?', proj)
 checks += [
-    ("版本号单调防降级", bool(m_ver and m_bld) and tuple(int(x) for x in m_ver.groups()) >= (3, 2, 1) and int(m_bld.group(1)) >= 167),
+    ("版本号单调防降级", bool(m_ver and m_bld) and tuple(int(x) for x in m_ver.groups()) >= (3, 3, 1) and int(m_bld.group(1)) >= 168),
 ]
 bad = [n for n, ok in checks if not ok]
 assert not bad, "失败: " + ", ".join(bad)

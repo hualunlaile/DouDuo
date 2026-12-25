@@ -13,7 +13,8 @@ struct DYForwardLayoutProbe: View {
     private let bridge = DouyinBridge(startURL: URL(string: "about:blank")!)
     private let item = DYAweme(id: ProcessInfo.processInfo.environment["DOUDUO_SHARE_WORK"] ?? "fixture-video", desc: "离线测试视频", width: 720, height: 1280,
         duration: 10, play: nil, cover: nil, images: [], author: .init(name: "本地测试", avatar: nil, secUid: nil),
-        stats: .init(digg: 0, comment: 0, collect: 0, share: 0), music: "", userDigged: nil, isCollect: nil)
+        stats: .init(digg: 0, comment: 0, collect: 0, share: 0), music: "", userDigged: nil, isCollect: nil,
+        allowDownload: ProcessInfo.processInfo.environment["DOUDUO_SHARE_CLOSED"] == "1" ? false : nil)
 
     var body: some View {
         Group {

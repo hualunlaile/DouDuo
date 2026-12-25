@@ -401,7 +401,7 @@ struct DTVRemoteScreen: View {
                     .accessibilityIdentifier("tvnow.remote")
                 } header: {
                     HStack {
-                        Label(tv.name, systemImage: "tv")
+                        Label("\(tv.name) · \(tv.host)", systemImage: "tv")
                         Spacer()
                         Menu {
                             Button("移除这台电视", systemImage: "trash", role: .destructive) { finder.forget(tv) }
@@ -417,7 +417,7 @@ struct DTVRemoteScreen: View {
                         Label("打开遥控器", systemImage: "appletvremote.gen4")
                     }
                     .accessibilityIdentifier("tvnow.system")
-                } header: { Label(d.name, systemImage: "tv") }
+                } header: { Label("\(d.name) · \(d.host)", systemImage: "tv") }
             }
             if finder.reachable.isEmpty, systemOnly.isEmpty {
                 Section {

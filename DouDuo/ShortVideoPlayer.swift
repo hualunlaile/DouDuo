@@ -46,6 +46,7 @@ final class DDPlayback {
 
     func endSettingsCover(_ owner: UUID) {
         guard settingsCovers.remove(owner) != nil else { return }
+        Task { @MainActor in DYTVKnown.shared.refresh() }   // 刚在设置或遥控器里连上电视
         resumeAfterLastCover()
     }
     @MainActor private var offlineLibraryPresentations: Set<UUID> = []
@@ -1264,7 +1265,7 @@ struct PlayerPage: View {
     private var gestures: some View {
         PlayerGestureView(
             onSingleTap: { togglePlay() },
-            onDoubleTap: { _, _ in onDoubleTap?() },
+            onDoubleTap: onDoubleTap,
             onLongPress: { pressing in handleLongPress(pressing) },
             // 下滑：锁住本条视频的 2 倍速（不写设置、不影响下一条）
             onLongPressLock: { lockedBoost = true },

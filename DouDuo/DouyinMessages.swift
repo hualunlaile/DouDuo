@@ -4106,10 +4106,12 @@ struct DYForwardScreen: View {
     @State private var shortLinking = false
     @State private var saving = false
     @State private var saveMessage: String?
-    /// 连接过电视才给「设为电视壁纸」「发到壁纸广场」；打开面板时查一次
+    /// 连接过电视才给「设为电视壁纸」；「发到壁纸广场」谁都有。打开面板时查一次
     @State private var tvKnown = false
     @State private var tvLinked = false
     @State private var linkingTV = false
+    /// 连过不止一台电视：先问传到哪台
+    @State private var pickingTV = false
     @State private var confirmPlaza = false
     /// 可以用来署名的抖音昵称，空 = 没登录
     @State private var plazaName: String?
@@ -4117,12 +4119,19 @@ struct DYForwardScreen: View {
     @AppStorage(DYConceptMetrics.capsuleLeftKey) private var capsuleOnLeft = false
 
     private var tvActions: [DYForwardPanelAction] {
-        guard tvKnown, onlineActionsAllowed else { return [] }
+        guard onlineActionsAllowed else { return [] }
         let tv = DTVForward.shared
+        let plaza = DYForwardPanelAction(id: DTVForward.plazaID, title: "发到壁纸广场", symbol: "photo.on.rectangle.angled",
+                                         detail: plazaClosed ?? (tv.sharing ? "正在发…" : "所有人都能看到"), dimmed: plazaClosed != nil)
+        guard tvKnown else { return [plaza] }
         return [.init(id: DTVForward.wallpaperID, title: "设为电视壁纸", symbol: "tv",
-                      detail: tv.wallpaperNote ?? (tvLinked ? "传完直接换上" : "先扫一次电视上的码")),
-                .init(id: DTVForward.plazaID, title: "发到壁纸广场", symbol: "photo.on.rectangle.angled",
-                      detail: tv.sharing ? "正在发…" : "所有人都能看到")]
+                      detail: tv.wallpaperNote ?? (tvLinked ? (DTVAerialLink.all().count > 1 ? "选一台电视" : "传完直接换上") : "先扫一次电视上的码")),
+                plaza]
+    }
+    /// 作者明确关了下载才变灰；自己的作品不受限。抖音没给这个字段的，发的时候再查
+    private var plazaClosed: String? {
+        if item.limited == true { return "作品没有公开" }
+        return item.allowDownload == false && !DTVForward.isMine(item) ? "作者没开放下载" : nil
     }
     private func checkTV() {
         tvKnown = DTVForward.everConnected()
@@ -4394,11 +4403,17 @@ struct DYForwardScreen: View {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { linkingTV = false }.accessibilityIdentifier("douyin.forward.tv.done") } }
             }
         }
+        .alert("传到哪台电视？", isPresented: $pickingTV) {
+            ForEach(DTVAerialLink.all(), id: \.self) { tv in
+                Button(tv.label) { DTVForward.shared.setWallpaper(item.webURL, to: tv); close() }
+            }
+            Button("取消", role: .cancel) {}
+        }
         .alert("发到壁纸广场？", isPresented: $confirmPlaza) {
             Button("匿名发布") { sharePlaza(signed: false) }
             if let plazaName { Button("用抖音名「\(plazaName)」发布") { sharePlaza(signed: true) } }
             Button("取消", role: .cancel) {}
-        } message: { Text("发布后所有人都能看到这个作品。" + (plazaName == nil ? "" : "用抖音名发布会显示你的昵称和头像。") + "只保存链接，不保存视频。请只分享公开且适合当壁纸的作品，如涉及侵权或违规，我们会下架。") }
+        } message: { Text("发布后所有人都能看到这个作品。" + (plazaName == nil ? "" : "用抖音名发布会显示你的昵称和头像。") + "只保存链接，不保存视频。作者开放了下载的作品才能发布，请只分享适合当壁纸的作品，如涉及侵权或违规，我们会下架。") }
         .task(id: onlineActionsAllowed) { if onlineActionsAllowed { await restorePeople() } }
         .onAppear {
             panelVisible = true
@@ -4427,7 +4442,7 @@ struct DYForwardScreen: View {
     }
     private var webPicker: Bool { onlineActionsAllowed && !DYForwardWebModel.nativeCard && (!model.layoutFixture || DYForwardWebModel.pickerFixture) }
     private func sharePlaza(signed: Bool) {
-        DTVForward.shared.shareToPlaza(item.webURL, video: item.images.isEmpty, signed: signed)
+        DTVForward.shared.shareToPlaza(item.webURL, video: item.images.isEmpty, signed: signed, own: DTVForward.isMine(item), size: item.plazaSize)
         close()
     }
     private var nativeSend: Bool {
@@ -4595,9 +4610,12 @@ struct DYForwardScreen: View {
             }
         case DTVForward.wallpaperID:
             guard tvLinked else { linkingTV = true; return }
+            if DTVAerialLink.all().count > 1 { pickingTV = true; return }
             DTVForward.shared.setWallpaper(item.webURL)
             close()
-        case DTVForward.plazaID: plazaName = DTVForward.signName; confirmPlaza = true
+        case DTVForward.plazaID:
+            guard plazaClosed == nil else { DYActionHUD.show(item.limited == true ? "作品没有公开，不能分享到壁纸广场" : "作者没有开放下载，不能分享到壁纸广场", icon: "lock.fill", duration: 2.5); return }
+            plazaName = DTVForward.signName; confirmPlaza = true
         case "other": showOtherApps = true
         case "login": showLogin = true
         case "retry": model.web?.reload()

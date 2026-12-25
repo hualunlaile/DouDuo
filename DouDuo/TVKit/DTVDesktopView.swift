@@ -239,7 +239,7 @@ struct DTVDesktopView: View {
                     } else {
                         if model.needsUpdate { Button("更新到 \(model.latest ?? "最新版")") { model.install() }.accessibilityIdentifier("dtv.desk.update") }
                         if !st.takenOver { Button("设为默认桌面") { askTakeOver = true }.accessibilityIdentifier("dtv.desk.takeover") }
-                        NavigationLink("添加壁纸") { DTVWallpaperView() }.accessibilityIdentifier("dtv.desk.wallpaper")
+                        NavigationLink("添加壁纸") { DTVWallpaperView(host: model.tv?.host) }.accessibilityIdentifier("dtv.desk.wallpaper")
                         Button(st.takenOver ? "恢复原来的桌面" : "恢复设置 / 卸载 Aerial", role: .destructive) { askRestore = true }.accessibilityIdentifier("dtv.desk.restore")
                     }
                 } else if let tv = model.tv {
